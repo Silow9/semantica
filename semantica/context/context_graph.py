@@ -914,6 +914,39 @@ class ContextGraph:
                 return default
             return node.properties.get(property_name, default)
 
+    def set_node_property(self, node_id: str, property_name: str, value: Any) -> bool:
+        """Set *property_name* on an existing node; ``None`` removes it.
+
+        ``to_dict`` lets ``metadata`` override ``properties``, so a key already
+        mirrored into ``metadata`` is updated there as well.
+
+        Returns:
+            ``True`` when the node changed, ``False`` when it was already in
+            that state.
+
+        Raises:
+            KeyError: If ``node_id`` does not exist.
+        """
+        with self._lock:
+            node = self.nodes.get(node_id)
+            if node is None:
+                raise KeyError(node_id)
+            if value is None:
+                if property_name not in node.properties and property_name not in node.metadata:
+                    return False
+                node.properties.pop(property_name, None)
+                node.metadata.pop(property_name, None)
+            else:
+                if node.to_dict()["properties"].get(property_name) == value:
+                    return False
+                node.properties[property_name] = value
+                if property_name in node.metadata:
+                    node.metadata[property_name] = value
+            self._analytics_cache.clear()
+            payload = node.to_dict()
+        self._emit_mutation("UPDATE_NODE", node_id, payload)
+        return True
+
     def get_node_attributes(
         self,
         node_id: str,

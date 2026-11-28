@@ -8,6 +8,7 @@ import type { FocusedUnavailableReason, GraphSelectedNodeKind } from "./types";
 import { focusedUnavailableReasonText } from "./graphViewCopy";
 import { translateNodeType, translateRelationType } from "./graphTermLabels";
 import { MarkdownContentViewer } from "./MarkdownContentViewer";
+import { DATA_BINDING_PROPERTY, NodeDataPanel } from "./NodeDataPanel";
 import type { MarkdownApplyResult } from "./markdownResourceClient";
 
 export type LinkPrediction = {
@@ -407,7 +408,7 @@ export function GraphInspectorPanel({
   const accentColor = attributes?.color || "#58a6ff";
   const propertyEntries = Object.entries(properties).filter(
     ([key]) =>
-      !["x","y","valid_from","valid_until","content","source","source_url","pmid","pmids","evidence","provenance","confidence"].includes(key),
+      !["x","y","valid_from","valid_until","content","source","source_url","pmid","pmids","evidence","provenance","confidence",DATA_BINDING_PROPERTY].includes(key),
   );
   const nodeContent = (typeof attributes?.content === "string" && attributes.content)
     ? attributes.content
@@ -471,6 +472,14 @@ export function GraphInspectorPanel({
           />
         </div>
       </details>
+
+      {directlyInspectable ? (
+        <NodeDataPanel
+          key={`${effectiveNodeId}:${JSON.stringify(properties[DATA_BINDING_PROPERTY] ?? null)}`}
+          nodeId={effectiveNodeId}
+          initialBinding={properties[DATA_BINDING_PROPERTY]}
+        />
+      ) : null}
 
       {/* Actions */}
       <section style={sectionStyle}>

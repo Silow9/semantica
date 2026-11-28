@@ -213,6 +213,7 @@ def create_app(
     from .routes.graphs import router as graphs_router
     from .routes.markdown import router as markdown_router
     from .routes.memories import router as memories_router
+    from .routes.node_data import router as node_data_router
     from .routes.ontology import router as ontology_router
     from .routes.provenance import router as provenance_router
     from .routes.sparql import router as sparql_router
@@ -231,6 +232,7 @@ def create_app(
     app.include_router(export_import_router, dependencies=_auth)
     app.include_router(markdown_router, dependencies=_auth)
     app.include_router(memories_router, dependencies=_auth)
+    app.include_router(node_data_router, dependencies=_auth)
     app.include_router(annotations_router, dependencies=_auth)
     app.include_router(sparql_router, dependencies=_auth)
     app.include_router(provenance_router, dependencies=_auth)

@@ -927,6 +927,19 @@ class GraphSession:
                 self._search_index.upsert(normalized)
         return added
 
+    def set_node_property(self, node_id: str, property_name: str, value: Any) -> bool:
+        """Set or remove (``None``) one property. Raises ``KeyError`` for an unknown node."""
+        with self._lock:
+            changed = self.graph.set_node_property(node_id, property_name, value)
+            has_mutation_callback = callable(getattr(self.graph, "mutation_callback", None))
+            if changed and not has_mutation_callback:
+                self._bump_graph_revision_locked()
+        if changed and not has_mutation_callback:
+            normalized = self.get_node(node_id)
+            if normalized is not None:
+                self._search_index.upsert(normalized)
+        return changed
+
     def delete_node(self, node_id: str) -> Optional[int]:
         """Remove a node and every edge touching it. Returns the removed edge count, or None if missing."""
         with self._lock:

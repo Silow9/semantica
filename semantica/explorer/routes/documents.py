@@ -83,6 +83,11 @@ class CreateLibraryRequest(BaseModel):
     name: str
 
 
+class UpdateLibraryRequest(BaseModel):
+    name: str
+    description: str | None = None
+
+
 @router.post("/api/document-libraries")
 async def create_document_library(body: CreateLibraryRequest, store: DocumentStore = Depends(get_document_store)):
     try:
@@ -97,6 +102,27 @@ async def activate_document_library(library_id: str, store: DocumentStore = Depe
         return store.activate_library(library_id)
     except DocumentLibraryError as exc:
         raise _library_error(exc) from exc
+
+
+@router.put("/api/document-libraries/{library_id}")
+async def update_document_library(
+    library_id: str,
+    body: UpdateLibraryRequest,
+    store: DocumentStore = Depends(get_document_store),
+):
+    try:
+        return store.update_library(library_id, body.name, body.description)
+    except DocumentLibraryError as exc:
+        raise _library_error(exc) from exc
+
+
+@router.delete("/api/document-libraries/{library_id}")
+async def delete_document_library(library_id: str, store: DocumentStore = Depends(get_document_store)):
+    try:
+        store.delete_library(library_id)
+    except DocumentLibraryError as exc:
+        raise _library_error(exc) from exc
+    return {"status": "deleted", "id": library_id}
 
 
 @router.get("/api/documents/build-status")

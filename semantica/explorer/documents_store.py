@@ -16,6 +16,7 @@ from .ragflow_parser import parse_bytes
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_FILES_PER_REQUEST = 20
 MAX_LIBRARY_NAME = 80
+MAX_LIBRARY_DESCRIPTION = 400
 DEFAULT_LIBRARY_NAME = "集成库"
 _DOCUMENT_ID = re.compile(r"^[0-9a-f]{32}$")
 
@@ -33,6 +34,13 @@ def _clean_library_name(name: Any) -> str:
         raise DocumentLibraryError(422, "Library name is required.")
     if len(cleaned) > MAX_LIBRARY_NAME:
         raise DocumentLibraryError(422, f"Library name must be at most {MAX_LIBRARY_NAME} characters.")
+    return cleaned
+
+
+def _clean_library_description(description: Any) -> str:
+    cleaned = str(description or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if len(cleaned) > MAX_LIBRARY_DESCRIPTION:
+        raise DocumentLibraryError(422, f"Library description must be at most {MAX_LIBRARY_DESCRIPTION} characters.")
     return cleaned
 
 
@@ -103,6 +111,7 @@ class DocumentStore:
             catalog = self._read_catalog()
             catalog.append(record)
             self._write_catalog(catalog)
+            self._touch_library_locked(chosen)
         return record
 
     def list_documents(self, library_id: str | None = None) -> list[dict[str, Any]]:
@@ -158,6 +167,50 @@ class DocumentStore:
             count = sum(1 for row in self._read_catalog() if row.get("library_id") == entry["id"])
             return self._public_library(entry, count)
 
+    def update_library(self, library_id: str, name: Any, description: Any = None) -> dict[str, Any]:
+        cleaned = _clean_library_name(name)
+        cleaned_description = None if description is None else _clean_library_description(description)
+        with self._lock:
+            self._ensure_libraries_locked()
+            entry = self._library_entry(library_id)
+            if entry is None:
+                raise DocumentLibraryError(404, "Document library not found.")
+            if any(item["name"] == cleaned and item["id"] != library_id for item in self._libraries):
+                raise DocumentLibraryError(409, f"A library named '{cleaned}' already exists.")
+            entry["name"] = cleaned
+            if cleaned_description is not None:
+                entry["description"] = cleaned_description
+            entry["updated_at"] = _now()
+            self._write_libraries()
+            count = sum(1 for row in self._read_catalog() if row.get("library_id") == entry["id"])
+            return self._public_library(entry, count)
+
+    def delete_library(self, library_id: str) -> None:
+        removed_ids: list[str] = []
+        with self._lock:
+            self._ensure_libraries_locked()
+            entry = self._library_entry(library_id)
+            if entry is None:
+                raise DocumentLibraryError(404, "Document library not found.")
+            self._libraries = [item for item in self._libraries if item["id"] != library_id]
+            catalog = self._read_catalog()
+            kept: list[dict[str, Any]] = []
+            for row in catalog:
+                if row.get("library_id") == library_id:
+                    removed_ids.append(str(row["id"]))
+                else:
+                    kept.append(row)
+            if len(kept) != len(catalog):
+                self._write_catalog(kept)
+            if self._active_library_id == library_id:
+                self._active_library_id = self._libraries[0]["id"] if self._libraries else None
+            if not self._libraries:
+                created = self._new_library(DEFAULT_LIBRARY_NAME)
+                self._active_library_id = created["id"]
+            self._write_libraries()
+        for document_id in removed_ids:
+            self._purge_document_files(document_id)
+
     def set_library_graph(self, library_id: str, graph_id: str) -> None:
         with self._lock:
             self._ensure_libraries_locked()
@@ -196,17 +249,17 @@ class DocumentStore:
     def delete(self, document_id: str) -> bool:
         if not _DOCUMENT_ID.fullmatch(document_id):
             return False
+        removed: dict[str, Any] | None = None
         with self._lock:
             catalog = self._read_catalog()
+            removed = next((item for item in catalog if item["id"] == document_id), None)
             kept = [item for item in catalog if item["id"] != document_id]
             if len(kept) == len(catalog):
                 return False
             self._write_catalog(kept)
-        folder = self.root / document_id
-        if folder.is_dir():
-            for child in folder.iterdir():
-                child.unlink(missing_ok=True)
-            folder.rmdir()
+            if removed is not None:
+                self._touch_library_locked(removed.get("library_id"))
+        self._purge_document_files(document_id)
         return True
 
     def _read_catalog(self) -> list[dict[str, Any]]:
@@ -227,6 +280,13 @@ class DocumentStore:
         if active is None:
             active = self._libraries[0]
             self._active_library_id = active["id"]
+        for entry in self._libraries:
+            entry.setdefault("description", "")
+            if entry.get("created_at") and entry.get("updated_at"):
+                continue
+            stamped = entry.get("updated_at") or entry.get("created_at") or _now()
+            entry.setdefault("created_at", stamped)
+            entry.setdefault("updated_at", stamped)
         changed = False
         catalog = self._read_catalog()
         for row in catalog:
@@ -243,12 +303,31 @@ class DocumentStore:
         entry = {
             "id": uuid.uuid4().hex,
             "name": name,
+            "description": "",
             "graph_id": None,
             "created_at": now,
             "updated_at": now,
         }
         self._libraries.append(entry)
         return entry
+
+    def _touch_library_locked(self, library_id: str | None) -> None:
+        self._ensure_libraries_locked()
+        entry = self._library_entry(library_id)
+        if entry is None:
+            return
+        entry["updated_at"] = _now()
+        self._write_libraries()
+
+    def _purge_document_files(self, document_id: str) -> None:
+        if not _DOCUMENT_ID.fullmatch(document_id):
+            return
+        folder = self.root / document_id
+        if not folder.is_dir():
+            return
+        for child in folder.iterdir():
+            child.unlink(missing_ok=True)
+        folder.rmdir()
 
     def _library_entry(self, library_id: str | None) -> dict[str, Any] | None:
         if not library_id or not _DOCUMENT_ID.fullmatch(library_id):
@@ -259,6 +338,7 @@ class DocumentStore:
         return {
             "id": entry["id"],
             "name": entry["name"],
+            "description": entry.get("description") or "",
             "graph_id": entry.get("graph_id"),
             "document_count": document_count,
             "active": entry["id"] == self._active_library_id,

@@ -1,0 +1,288 @@
+cubes:
+  - name: injection_machine
+    sql_table: public.injection_machine
+    title: 注塑机
+
+    joins:
+      - name: machine_group
+        relationship: many_to_one
+        sql: "{CUBE}.group_code = {machine_group}.code"
+
+    dimensions:
+      - name: machine_no
+        sql: machine_no
+        type: number
+        primary_key: true
+        public: true
+        title: 机台编号
+
+      - name: name
+        sql: "{CUBE}.name"
+        type: string
+        title: 机台
+
+      - name: status
+        sql: "{CUBE}.status"
+        type: string
+        title: 状态
+
+      - name: max_rate_per_min
+        sql: max_rate_per_min
+        type: number
+        title: 每分钟最大产量
+
+      - name: group_code
+        sql: group_code
+        type: string
+        title: 机组编码
+
+      - name: group_name
+        sql: "{machine_group.name}"
+        type: string
+        title: 机组
+
+    measures:
+      - name: count
+        type: count
+        title: 台数
+
+      - name: rate_per_min
+        sql: max_rate_per_min
+        type: sum
+        title: 合计每分钟产量
+
+  - name: machine_group
+    sql_table: public.machine_group
+    title: 机组
+
+    joins:
+      - name: workshop
+        relationship: many_to_one
+        sql: "{CUBE}.workshop_code = {workshop}.code"
+
+    dimensions:
+      - name: code
+        sql: code
+        type: string
+        primary_key: true
+        public: true
+        title: 机组编码
+
+      - name: name
+        sql: "{CUBE}.name"
+        type: string
+        title: 机组
+
+      - name: status
+        sql: "{CUBE}.status"
+        type: string
+        title: 状态
+
+      - name: machine_count
+        sql: machine_count
+        type: number
+        title: 机台数
+
+    measures:
+      - name: count
+        type: count
+        title: 机组数
+
+  - name: workshop
+    sql_table: public.workshop
+    title: 注塑车间
+
+    dimensions:
+      - name: code
+        sql: code
+        type: string
+        primary_key: true
+        public: true
+        title: 车间编码
+
+      - name: name
+        sql: "{CUBE}.name"
+        type: string
+        title: 车间
+
+      - name: total_machines
+        sql: total_machines
+        type: number
+        title: 机台总数
+
+      - name: running_machines
+        sql: running_machines
+        type: number
+        title: 运行机台数
+
+      - name: idle_machines
+        sql: idle_machines
+        type: number
+        title: 备用机台数
+
+      - name: max_rate_per_machine_per_min
+        sql: max_rate_per_machine_per_min
+        type: number
+        title: 单机每分钟最大产量
+
+      - name: unit
+        sql: "{CUBE}.unit"
+        type: string
+        title: 单位
+
+    measures:
+      - name: count
+        type: count
+        title: 车间数
+
+  - name: process_step
+    sql_table: public.process_step
+    title: 工序
+
+    joins:
+      - name: process_stage
+        relationship: many_to_one
+        sql: "{CUBE}.stage_code = {process_stage}.code"
+
+    dimensions:
+      - name: sequence
+        sql: sequence
+        type: number
+        primary_key: true
+        public: true
+        title: 顺序号
+
+      - name: name
+        sql: "{CUBE}.name"
+        type: string
+        title: 工序
+
+      - name: stage_name
+        sql: "{process_stage.name}"
+        type: string
+        title: 工段
+
+    measures:
+      - name: count
+        type: count
+        title: 工序数
+
+  - name: process_stage
+    sql_table: public.process_stage
+    title: 工段
+
+    dimensions:
+      - name: code
+        sql: code
+        type: string
+        primary_key: true
+        public: true
+        title: 工段编码
+
+      - name: name
+        sql: "{CUBE}.name"
+        type: string
+        title: 工段
+
+      - name: sequence
+        sql: sequence
+        type: number
+        title: 顺序号
+
+    measures:
+      - name: count
+        type: count
+        title: 工段数
+
+  - name: capacity
+    sql_table: public.capacity
+    title: 产能
+
+    dimensions:
+      - name: code
+        sql: code
+        type: string
+        primary_key: true
+        public: true
+        title: 产能编码
+
+      - name: name
+        sql: "{CUBE}.name"
+        type: string
+        title: 产能
+
+      - name: machines
+        sql: machines
+        type: number
+        title: 计入机台数
+
+      - name: rate_per_min
+        sql: rate_per_min
+        type: number
+        title: 每分钟产量
+
+      - name: rate_per_hour
+        sql: rate_per_hour
+        type: number
+        title: 每小时产量
+
+      - name: description
+        sql: description
+        type: string
+        title: 说明
+
+    measures:
+      - name: count
+        type: count
+        title: 产能数
+
+  - name: step_resource
+    sql_table: public.step_resource
+    title: 工序用料
+
+    joins:
+      - name: process_step
+        relationship: many_to_one
+        sql: "{CUBE}.step_sequence = {process_step}.sequence"
+
+    dimensions:
+      - name: step_sequence
+        sql: step_sequence
+        type: number
+        primary_key: true
+        public: true
+        title: 工序顺序号
+
+      - name: relation
+        sql: relation
+        type: string
+        primary_key: true
+        public: true
+        title: 关系
+
+      - name: resource_code
+        sql: resource_code
+        type: string
+        primary_key: true
+        public: true
+        title: 资源编码
+
+      - name: resource_kind
+        sql: resource_kind
+        type: string
+        title: 资源类型
+
+      - name: resource_name
+        sql: resource_name
+        type: string
+        title: 资源
+
+      - name: step_name
+        sql: "{process_step.name}"
+        type: string
+        title: 工序
+
+    measures:
+      - name: count
+        type: count
+        title: 条数

@@ -1,0 +1,297 @@
+@prefix owl:  <http://www.w3.org/2002/07/owl#> .
+@prefix rdf:  <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+@prefix dct:  <http://purl.org/dc/terms/> .
+@prefix im:   <https://semantica.dev/ns/injection-molding#> .
+
+# 类的本地名用 PascalCase，说明里写明对应的图谱节点类型；
+# 对象属性和数据属性的本地名与图谱里的关系类型、节点属性键完全一致。
+
+<https://semantica.dev/ns/injection-molding> a owl:Ontology ;
+    rdfs:label "注塑流程本体" ;
+    rdfs:comment "描述注塑车间、机组、注塑机、工段、工序、物料、模具、质检标准、产品、产能和接单产能评估之间的结构，与「注塑流程」图谱的节点类型和关系一一对应。" ;
+    owl:versionInfo "1.0.0" ;
+    dct:created "2026-11-28"^^xsd:date .
+
+# ── 类 ────────────────────────────────────────────────────────────────────────
+
+im:Workshop a owl:Class ;
+    rdfs:label "注塑车间" ;
+    rdfs:comment "承担注塑生产的车间，管理机组、工段和产能。图谱节点类型：workshop。" ;
+    rdfs:isDefinedBy <https://semantica.dev/ns/injection-molding> .
+
+im:MachineGroup a owl:Class ;
+    rdfs:label "机组" ;
+    rdfs:comment "按运行状态划分的一组注塑机，如运行机组、备用机组。图谱节点类型：machine_group。" ;
+    rdfs:isDefinedBy <https://semantica.dev/ns/injection-molding> .
+
+im:InjectionMachine a owl:Class ;
+    rdfs:label "注塑机" ;
+    rdfs:comment "单台注塑设备，带机台编号、运行状态和每分钟最大产量。图谱节点类型：injection_machine。" ;
+    rdfs:isDefinedBy <https://semantica.dev/ns/injection-molding> .
+
+im:ProcessStage a owl:Class ;
+    rdfs:label "工段" ;
+    rdfs:comment "注塑流程的大阶段：前处理、注塑成型、后处理。图谱节点类型：process_stage。" ;
+    rdfs:isDefinedBy <https://semantica.dev/ns/injection-molding> .
+
+im:ProcessStep a owl:Class ;
+    rdfs:label "工序" ;
+    rdfs:comment "工段内按顺序执行的具体工序，带顺序号。图谱节点类型：process_step。" ;
+    rdfs:isDefinedBy <https://semantica.dev/ns/injection-molding> .
+
+im:Capacity a owl:Class ;
+    rdfs:label "产能" ;
+    rdfs:comment "车间在某种机台配置下的产出速率，如当前产能、满负荷产能。图谱节点类型：capacity。" ;
+    rdfs:isDefinedBy <https://semantica.dev/ns/injection-molding> .
+
+im:ProductionResource a owl:Class ;
+    rdfs:label "生产资源" ;
+    rdfs:comment "工序使用的物料和工装的总称，本身不直接对应图谱节点。" ;
+    rdfs:isDefinedBy <https://semantica.dev/ns/injection-molding> .
+
+im:Material a owl:Class ;
+    rdfs:subClassOf im:ProductionResource ;
+    rdfs:label "物料" ;
+    rdfs:comment "注塑所用原材料，如塑料粒子、色母粒。图谱节点类型：material。" ;
+    rdfs:isDefinedBy <https://semantica.dev/ns/injection-molding> .
+
+im:Tooling a owl:Class ;
+    rdfs:subClassOf im:ProductionResource ;
+    rdfs:label "模具" ;
+    rdfs:comment "注塑成型所用的模具等工装。图谱节点类型：tooling。" ;
+    rdfs:isDefinedBy <https://semantica.dev/ns/injection-molding> .
+
+im:Standard a owl:Class ;
+    rdfs:label "质检标准" ;
+    rdfs:comment "工序必须遵循的质量检验标准。图谱节点类型：standard。" ;
+    rdfs:isDefinedBy <https://semantica.dev/ns/injection-molding> .
+
+im:Product a owl:Class ;
+    rdfs:label "注塑产品" ;
+    rdfs:comment "注塑流程的最终产出。图谱节点类型：product。" ;
+    rdfs:isDefinedBy <https://semantica.dev/ns/injection-molding> .
+
+im:Decision a owl:Class ;
+    rdfs:label "决策" ;
+    rdfs:comment "基于产能对车间作出的判断规则，如订单产能评估。图谱节点类型：decision。" ;
+    rdfs:isDefinedBy <https://semantica.dev/ns/injection-molding> .
+
+# ── 对象属性 ──────────────────────────────────────────────────────────────────
+
+im:has_capacity a owl:ObjectProperty ;
+    rdfs:label "具有产能" ;
+    rdfs:comment "车间具有的产能。" ;
+    rdfs:domain im:Workshop ;
+    rdfs:range im:Capacity .
+
+im:has_group a owl:ObjectProperty ;
+    rdfs:label "下辖机组" ;
+    rdfs:comment "车间下辖的机组。" ;
+    rdfs:domain im:Workshop ;
+    rdfs:range im:MachineGroup .
+
+im:runs_stage a owl:ObjectProperty ;
+    rdfs:label "运行工段" ;
+    rdfs:comment "车间运行的工段。" ;
+    rdfs:domain im:Workshop ;
+    rdfs:range im:ProcessStage .
+
+im:produces a owl:ObjectProperty ;
+    rdfs:label "生产" ;
+    rdfs:comment "车间生产的产品。" ;
+    rdfs:domain im:Workshop ;
+    rdfs:range im:Product .
+
+im:provides a owl:ObjectProperty ;
+    rdfs:label "提供产能" ;
+    rdfs:comment "机组为产能提供机台。" ;
+    rdfs:domain im:MachineGroup ;
+    rdfs:range im:Capacity .
+
+im:contains a owl:ObjectProperty ;
+    rdfs:label "包含机台" ;
+    rdfs:comment "机组包含的注塑机。" ;
+    rdfs:domain im:MachineGroup ;
+    rdfs:range im:InjectionMachine .
+
+im:performs a owl:ObjectProperty ;
+    rdfs:label "承担工段" ;
+    rdfs:comment "注塑机承担的工段。" ;
+    rdfs:domain im:InjectionMachine ;
+    rdfs:range im:ProcessStage .
+
+im:has_step a owl:ObjectProperty ;
+    rdfs:label "包含工序" ;
+    rdfs:comment "工段包含的工序。" ;
+    rdfs:domain im:ProcessStage ;
+    rdfs:range im:ProcessStep .
+
+im:next_stage a owl:ObjectProperty ;
+    rdfs:label "下一工段" ;
+    rdfs:comment "工段之间的先后顺序。" ;
+    rdfs:domain im:ProcessStage ;
+    rdfs:range im:ProcessStage .
+
+im:next_step a owl:ObjectProperty ;
+    rdfs:label "下一工序" ;
+    rdfs:comment "工序之间的先后顺序。" ;
+    rdfs:domain im:ProcessStep ;
+    rdfs:range im:ProcessStep .
+
+im:uses a owl:ObjectProperty ;
+    rdfs:label "使用" ;
+    rdfs:comment "工序使用的物料或模具。" ;
+    rdfs:domain im:ProcessStep ;
+    rdfs:range im:ProductionResource .
+
+im:follows a owl:ObjectProperty ;
+    rdfs:label "遵循" ;
+    rdfs:comment "工序遵循的质检标准。" ;
+    rdfs:domain im:ProcessStep ;
+    rdfs:range im:Standard .
+
+im:outputs a owl:ObjectProperty ;
+    rdfs:label "产出" ;
+    rdfs:comment "工序产出的产品。" ;
+    rdfs:domain im:ProcessStep ;
+    rdfs:range im:Product .
+
+im:based_on a owl:ObjectProperty ;
+    rdfs:label "依据" ;
+    rdfs:comment "决策依据的产能。" ;
+    rdfs:domain im:Decision ;
+    rdfs:range im:Capacity .
+
+im:evaluates a owl:ObjectProperty ;
+    rdfs:label "评估" ;
+    rdfs:comment "决策评估的车间。" ;
+    rdfs:domain im:Decision ;
+    rdfs:range im:Workshop .
+
+# ── 数据属性 ──────────────────────────────────────────────────────────────────
+
+im:total_machines a owl:DatatypeProperty ;
+    rdfs:label "机台总数" ;
+    rdfs:comment "车间注塑机总台数。" ;
+    rdfs:domain im:Workshop ;
+    rdfs:range xsd:integer .
+
+im:running_machines a owl:DatatypeProperty ;
+    rdfs:label "运行机台数" ;
+    rdfs:comment "车间正在运行的注塑机台数。" ;
+    rdfs:domain im:Workshop ;
+    rdfs:range xsd:integer .
+
+im:idle_machines a owl:DatatypeProperty ;
+    rdfs:label "备用机台数" ;
+    rdfs:comment "车间处于备用状态的注塑机台数。" ;
+    rdfs:domain im:Workshop ;
+    rdfs:range xsd:integer .
+
+im:max_rate_per_machine_per_min a owl:DatatypeProperty ;
+    rdfs:label "单机每分钟最大产量" ;
+    rdfs:comment "车间内每台注塑机每分钟最多生产的件数。" ;
+    rdfs:domain im:Workshop ;
+    rdfs:range xsd:integer .
+
+im:machines a owl:DatatypeProperty ;
+    rdfs:label "计入机台数" ;
+    rdfs:comment "计算该产能时计入的注塑机台数。" ;
+    rdfs:domain im:Capacity ;
+    rdfs:range xsd:integer .
+
+im:rate_per_min a owl:DatatypeProperty ;
+    rdfs:label "每分钟产量" ;
+    rdfs:comment "该产能下每分钟生产的件数。" ;
+    rdfs:domain im:Capacity ;
+    rdfs:range xsd:integer .
+
+im:rate_per_hour a owl:DatatypeProperty ;
+    rdfs:label "每小时产量" ;
+    rdfs:comment "该产能下每小时生产的件数。" ;
+    rdfs:domain im:Capacity ;
+    rdfs:range xsd:integer .
+
+im:machine_count a owl:DatatypeProperty ;
+    rdfs:label "机组机台数" ;
+    rdfs:comment "机组包含的注塑机台数。" ;
+    rdfs:domain im:MachineGroup ;
+    rdfs:range xsd:integer .
+
+im:machine_no a owl:DatatypeProperty ;
+    rdfs:label "机台编号" ;
+    rdfs:comment "注塑机编号，从 1 开始。" ;
+    rdfs:domain im:InjectionMachine ;
+    rdfs:range xsd:integer .
+
+im:max_rate_per_min a owl:DatatypeProperty ;
+    rdfs:label "每分钟最大产量" ;
+    rdfs:comment "单台注塑机每分钟最多生产的件数。" ;
+    rdfs:domain im:InjectionMachine ;
+    rdfs:range xsd:integer .
+
+im:sequence a owl:DatatypeProperty ;
+    rdfs:label "工序顺序号" ;
+    rdfs:comment "工序在整个注塑流程中的顺序号，从 1 开始。" ;
+    rdfs:domain im:ProcessStep ;
+    rdfs:range xsd:integer .
+
+im:status a owl:DatatypeProperty ;
+    rdfs:label "运行状态" ;
+    rdfs:comment "机组或注塑机的运行状态，取值 running（运行）或 idle（备用）。" ;
+    rdfs:range xsd:string .
+
+im:unit a owl:DatatypeProperty ;
+    rdfs:label "计量单位" ;
+    rdfs:comment "车间产量或产品数量使用的计量单位，如「件」「件/分钟」。" ;
+    rdfs:range xsd:string .
+
+im:category a owl:DatatypeProperty ;
+    rdfs:label "决策分类" ;
+    rdfs:comment "决策所属分类，如产能评估。" ;
+    rdfs:domain im:Decision ;
+    rdfs:range xsd:string .
+
+im:scenario a owl:DatatypeProperty ;
+    rdfs:label "决策场景" ;
+    rdfs:comment "决策适用的业务场景。" ;
+    rdfs:domain im:Decision ;
+    rdfs:range xsd:string .
+
+im:reasoning a owl:DatatypeProperty ;
+    rdfs:label "判断规则" ;
+    rdfs:comment "决策的计算口径和判断规则。" ;
+    rdfs:domain im:Decision ;
+    rdfs:range xsd:string .
+
+im:outcome a owl:DatatypeProperty ;
+    rdfs:label "决策结果" ;
+    rdfs:comment "决策的结果或状态，如 active、approved、review、rejected。" ;
+    rdfs:domain im:Decision ;
+    rdfs:range xsd:string .
+
+im:confidence a owl:DatatypeProperty ;
+    rdfs:label "置信度" ;
+    rdfs:comment "决策的置信度，取值 0 到 1。" ;
+    rdfs:domain im:Decision ;
+    rdfs:range xsd:decimal .
+
+im:running_rate_per_min a owl:DatatypeProperty ;
+    rdfs:label "当前每分钟产量" ;
+    rdfs:comment "决策引用的当前产能，单位件/分钟。" ;
+    rdfs:domain im:Decision ;
+    rdfs:range xsd:integer .
+
+im:full_rate_per_min a owl:DatatypeProperty ;
+    rdfs:label "满负荷每分钟产量" ;
+    rdfs:comment "决策引用的满负荷产能，单位件/分钟。" ;
+    rdfs:domain im:Decision ;
+    rdfs:range xsd:integer .
+
+im:rate_per_machine_per_min a owl:DatatypeProperty ;
+    rdfs:label "单机每分钟产量" ;
+    rdfs:comment "决策引用的单台注塑机每分钟产量。" ;
+    rdfs:domain im:Decision ;
+    rdfs:range xsd:integer .

@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { useDropzone } from "react-dropzone";
-import { AlertCircle, CheckCircle2, FileText, Loader2, Network, Trash2, UploadCloud, X } from "lucide-react";
+import { AlertCircle, CheckCircle2, FileText, Loader2, MoreHorizontal, Network, Pencil, Trash2, UploadCloud, X } from "lucide-react";
 import { useI18n } from "../../i18n";
 import type { MessageKey } from "../../i18n/messages";
 import { DataWorkspace } from "../DataWorkspace/DataWorkspace";
@@ -36,7 +36,12 @@ type DocumentLibrary = {
   graph_name: string | null;
   document_count: number;
   active: boolean;
+  description?: string;
+  created_at?: string | null;
+  updated_at?: string | null;
 };
+
+type LibraryAction = "open" | "edit" | "delete";
 
 type BuildOptions = {
   methods: { id: ExtractionMethod; available: boolean }[];
@@ -130,6 +135,8 @@ const fileChipStyle: CSSProperties = {
   background: "rgba(255,255,255,0.03)",
 };
 
+const backButtonStyle: CSSProperties = { color: "#C2C8D0" };
+
 const fieldStyle: CSSProperties = {
   width: "100%",
   padding: "6px 8px",
@@ -148,6 +155,13 @@ const fileStackStyle: CSSProperties = {
   width: "min(100%, 248px)",
   minWidth: 0,
 };
+
+function formatLibraryTime(value: string | null | undefined, locale: string): string {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleString(locale === "zh" ? "zh-CN" : "en", { dateStyle: "short", timeStyle: "short" });
+}
 
 function fileKey(file: File): string {
   return `${file.name}\0${file.size}\0${file.lastModified}`;
@@ -192,8 +206,65 @@ async function readError(response: Response): Promise<string> {
   }
 }
 
-export function DocumentsWorkspace() {
+function LibraryCard({
+  library,
+  locale,
+  onAction,
+}: {
+  library: DocumentLibrary;
+  locale: string;
+  onAction: (action: LibraryAction) => void;
+}) {
   const { t } = useI18n();
+  const updated = formatLibraryTime(library.updated_at || library.created_at, locale);
+  const description = library.description?.trim() ?? "";
+  return (
+    <article
+      className="ws-card"
+      onClick={() => onAction("open")}
+      style={{ padding: 16, minHeight: 168, textAlign: "left", cursor: "pointer", display: "flex", flexDirection: "column", gap: 8 }}
+    >
+      <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+        <span style={{ color: "var(--ws-text)", fontWeight: 700, flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{library.name}</span>
+        <button
+          type="button"
+          className="ws-btn ws-btn--ghost"
+          title={t("docs.libraryEdit")}
+          onClick={(event) => {
+            event.stopPropagation();
+            onAction("edit");
+          }}
+          style={{ padding: "4px 8px", fontSize: 12, flexShrink: 0 }}
+        >
+          <Pencil size={12} />{t("docs.libraryEdit")}
+        </button>
+        <button
+          type="button"
+          className="ws-btn ws-btn--ghost"
+          title={t("docs.libraryDelete")}
+          onClick={(event) => {
+            event.stopPropagation();
+            onAction("delete");
+          }}
+          style={{ padding: "4px 8px", fontSize: 12, flexShrink: 0 }}
+        >
+          <Trash2 size={12} />{t("docs.libraryDelete")}
+        </button>
+      </div>
+      {description ? (
+        <span style={{ color: "var(--ws-text)", fontSize: 12, lineHeight: 1.5, display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden" }}>
+          {description}
+        </span>
+      ) : null}
+      <span className="ws-body" style={{ fontSize: 12 }}>{t("docs.libraryFiles", { count: library.document_count })}</span>
+      {library.graph_name ? <span className="ws-body" style={{ fontSize: 12 }}>{library.graph_name}</span> : null}
+      {updated ? <span className="ws-body" style={{ fontSize: 12 }}>{t("docs.libraryUpdated", { time: updated })}</span> : null}
+    </article>
+  );
+}
+
+export function DocumentsWorkspace() {
+  const { locale, t } = useI18n();
   const [documents, setDocuments] = useState<DocumentSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<DocumentDetail | null>(null);
@@ -210,6 +281,11 @@ export function DocumentsWorkspace() {
   const [newLibraryName, setNewLibraryName] = useState("");
   const [screen, setScreen] = useState<"gallery" | "guide" | "library">("gallery");
   const [namingLibrary, setNamingLibrary] = useState(false);
+  const [libraryMenuOpen, setLibraryMenuOpen] = useState(false);
+  const libraryMenuRef = useRef<HTMLDivElement>(null);
+  const [editingLibrary, setEditingLibrary] = useState<DocumentLibrary | null>(null);
+  const [editingLibraryName, setEditingLibraryName] = useState("");
+  const [editingLibraryDescription, setEditingLibraryDescription] = useState("");
 
   const loadLibraries = useCallback(async () => {
     const response = await fetch("/api/document-libraries");
@@ -390,6 +466,61 @@ export function DocumentsWorkspace() {
     await loadLibraries();
   }
 
+  function closeLibraryEditor() {
+    setEditingLibrary(null);
+    setEditingLibraryName("");
+    setEditingLibraryDescription("");
+  }
+
+  async function handleSaveLibrary(event: FormEvent) {
+    event.preventDefault();
+    if (!editingLibrary) return;
+    const name = editingLibraryName.trim();
+    if (!name) return;
+    setError(null);
+    const response = await fetch(`/api/document-libraries/${editingLibrary.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, description: editingLibraryDescription.trim() }),
+    });
+    if (!response.ok) {
+      setError(await readError(response));
+      return;
+    }
+    closeLibraryEditor();
+    await loadLibraries();
+  }
+
+  async function handleDeleteLibrary(library: DocumentLibrary) {
+    if (!window.confirm(t("docs.libraryDeleteConfirm", { name: library.name }))) return;
+    setError(null);
+    const response = await fetch(`/api/document-libraries/${library.id}`, { method: "DELETE" });
+    if (!response.ok) {
+      setError(await readError(response));
+      return;
+    }
+    if (editingLibrary?.id === library.id) closeLibraryEditor();
+    setLibraryMenuOpen(false);
+    setScreen("gallery");
+    setPending([]);
+    setSelectedId(null);
+    await loadLibraries();
+  }
+
+  function runLibraryAction(action: LibraryAction, library: DocumentLibrary) {
+    const actions: Record<LibraryAction, () => void> = {
+      open: () => { void openLibrary(library.id); },
+      edit: () => {
+        setError(null);
+        setEditingLibrary(library);
+        setEditingLibraryName(library.name);
+        setEditingLibraryDescription(library.description ?? "");
+      },
+      delete: () => { void handleDeleteLibrary(library); },
+    };
+    actions[action]();
+  }
+
   async function openLibrary(libraryId: string) {
     if (libraryId !== activeLibraryId) {
       const response = await fetch(`/api/document-libraries/${libraryId}/activate`, { method: "POST" });
@@ -425,6 +556,66 @@ export function DocumentsWorkspace() {
   }
 
   const activeLibrary = libraries.find((library) => library.id === activeLibraryId) ?? null;
+  const libraryMenuActions = [
+    { id: "edit" as const, label: "docs.libraryEdit" as const, icon: Pencil },
+    { id: "delete" as const, label: "docs.libraryDelete" as const, icon: Trash2 },
+  ];
+
+  useEffect(() => {
+    if (!libraryMenuOpen) return;
+    function onPointerDown(event: MouseEvent) {
+      if (!libraryMenuRef.current?.contains(event.target as Node)) setLibraryMenuOpen(false);
+    }
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") setLibraryMenuOpen(false);
+    }
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [libraryMenuOpen]);
+
+  function chooseLibraryMenuAction(action: "edit" | "delete") {
+    setLibraryMenuOpen(false);
+    if (!activeLibrary) return;
+    runLibraryAction(action, activeLibrary);
+  }
+
+  const libraryEditor = editingLibrary ? (
+    <FileListDialog title={t("docs.libraryEditTitle")} closeLabel={t("docs.close")} onClose={closeLibraryEditor}>
+      <form onSubmit={(event) => void handleSaveLibrary(event)} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        <div>
+          <label className="ws-label" htmlFor="library-edit-name">{t("docs.libraryName")}</label>
+          <input
+            id="library-edit-name"
+            autoFocus
+            value={editingLibraryName}
+            onChange={(event) => setEditingLibraryName(event.target.value)}
+            maxLength={80}
+            style={fieldStyle}
+          />
+        </div>
+        <div>
+          <label className="ws-label" htmlFor="library-edit-description">{t("docs.libraryDescription")}</label>
+          <textarea
+            id="library-edit-description"
+            value={editingLibraryDescription}
+            onChange={(event) => setEditingLibraryDescription(event.target.value)}
+            placeholder={t("docs.libraryDescriptionPlaceholder")}
+            maxLength={400}
+            rows={4}
+            style={{ ...fieldStyle, resize: "vertical", minHeight: 88, lineHeight: 1.5 }}
+          />
+        </div>
+        {error ? <div style={{ color: "var(--ws-red)", fontSize: 12 }}>{error}</div> : null}
+        <button type="submit" className="ws-btn ws-btn--primary" disabled={!editingLibraryName.trim()} style={{ justifyContent: "center" }}>
+          {t("docs.librarySave")}
+        </button>
+      </form>
+    </FileListDialog>
+  ) : null;
   const parsedCount = documents.filter((document) => document.status === "done").length;
 
   const listDialogs = {
@@ -459,7 +650,7 @@ export function DocumentsWorkspace() {
     return (
       <div className="ws-page" style={{ display: "flex", flexDirection: "column", minHeight: 0 }}>
         <div style={{ padding: "12px 16px 0" }}>
-          <button type="button" className="ws-btn ws-btn--ghost" onClick={() => setScreen("gallery")}>
+          <button type="button" className="ws-btn ws-btn--ghost" onClick={() => setScreen("gallery")} style={backButtonStyle}>
             {t("docs.backToLibraries")}
           </button>
         </div>
@@ -510,19 +701,15 @@ export function DocumentsWorkspace() {
             )}
           </section>
           {libraries.map((library) => (
-            <button
+            <LibraryCard
               key={library.id}
-              type="button"
-              className="ws-card"
-              onClick={() => void openLibrary(library.id)}
-              style={{ padding: 16, minHeight: 168, textAlign: "left", cursor: "pointer", display: "flex", flexDirection: "column", gap: 8, width: "100%", font: "inherit", color: "inherit" }}
-            >
-              <span style={{ color: "var(--ws-text)", fontWeight: 700 }}>{library.name}</span>
-              <span className="ws-body" style={{ fontSize: 12 }}>{t("docs.libraryFiles", { count: library.document_count })}</span>
-              {library.graph_name ? <span className="ws-body" style={{ fontSize: 12 }}>{library.graph_name}</span> : null}
-            </button>
+              library={library}
+              locale={locale}
+              onAction={(action) => runLibraryAction(action, library)}
+            />
           ))}
         </div>
+        {libraryEditor}
       </div>
     );
   }
@@ -532,9 +719,49 @@ export function DocumentsWorkspace() {
       <div className="ws-split ws-split--2col" style={{ gridTemplateColumns: "380px 1fr" }}>
         <div className="ws-scroll" style={{ borderRight: "1px solid var(--ws-border)", padding: 20, display: "flex", flexDirection: "column", gap: 16 }}>
           <div>
-            <button type="button" className="ws-btn ws-btn--ghost" onClick={() => setScreen("gallery")} style={{ marginBottom: 10 }}>
-              {t("docs.backToLibraries")}
-            </button>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 10 }}>
+              <button type="button" className="ws-btn ws-btn--ghost" onClick={() => { setLibraryMenuOpen(false); setScreen("gallery"); }} style={backButtonStyle}>
+                {t("docs.backToLibraries")}
+              </button>
+              {activeLibrary ? (
+                <div ref={libraryMenuRef} style={{ position: "relative" }}>
+                  <button
+                    type="button"
+                    className="ws-btn ws-btn--ghost"
+                    aria-label={t("docs.libraryMenu")}
+                    aria-haspopup="menu"
+                    aria-expanded={libraryMenuOpen}
+                    onClick={() => setLibraryMenuOpen((open) => !open)}
+                    style={{ ...backButtonStyle, padding: "7px 10px" }}
+                  >
+                    <MoreHorizontal size={16} />
+                  </button>
+                  {libraryMenuOpen ? (
+                    <div
+                      role="menu"
+                      aria-label={t("docs.libraryMenu")}
+                      style={{ position: "absolute", top: "calc(100% + 6px)", right: 0, zIndex: 5, minWidth: 148, padding: 6, display: "flex", flexDirection: "column", gap: 2, background: "var(--ws-facet)", border: "1px solid var(--ws-border)", borderRadius: 10, boxShadow: "0 12px 28px rgba(0,0,0,0.35)" }}
+                    >
+                      {libraryMenuActions.map((action) => {
+                        const Icon = action.icon;
+                        return (
+                          <button
+                            key={action.id}
+                            type="button"
+                            role="menuitem"
+                            className="ws-btn ws-btn--ghost"
+                            onClick={() => chooseLibraryMenuAction(action.id)}
+                            style={{ justifyContent: "flex-start", width: "100%", padding: "8px 10px", color: "var(--ws-text)" }}
+                          >
+                            <Icon size={14} />{t(action.label)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
             <h2 className="ws-title" style={{ fontSize: 18 }}>{activeLibrary?.name ?? t("docs.title")}</h2>
             <div className="ws-body" style={{ marginTop: 4 }}>{t("docs.subtitle")}</div>
           </div>
@@ -626,10 +853,6 @@ export function DocumentsWorkspace() {
                   ? <><Loader2 size={14} className="ws-spin" />{t("docs.building")}</>
                   : <><Network size={14} />{t("docs.buildGraph")}</>}
               </button>
-              <div className="ws-body" style={{ fontSize: 11 }}>{t("docs.buildHint")}</div>
-              {activeLibrary ? (
-                <div className="ws-body" style={{ fontSize: 11 }}>{t("docs.libraryGraph", { name: activeLibrary.graph_name || activeLibrary.name })}</div>
-              ) : null}
               {parsedCount === 0 ? <div className="ws-body" style={{ fontSize: 11 }}>{t("docs.noParsed")}</div> : null}
             </section>
           ) : null}
@@ -675,6 +898,7 @@ export function DocumentsWorkspace() {
           {dialog.body}
         </FileListDialog>
       ) : null}
+      {libraryEditor}
     </div>
   );
 }
