@@ -4,6 +4,7 @@ import { AlertCircle, CheckCircle2, FileText, Loader2, MoreHorizontal, Network, 
 import { useI18n } from "../../i18n";
 import type { MessageKey } from "../../i18n/messages";
 import { DataWorkspace } from "../DataWorkspace/DataWorkspace";
+import { SourceIngestPanel } from "./SourceIngestPanel";
 
 type ExtractionMethod = "llm" | "ml" | "pattern";
 
@@ -797,6 +798,16 @@ export function DocumentsWorkspace() {
           <button className="ws-btn ws-btn--primary" onClick={handleUpload} disabled={pending.length === 0 || uploading || !activeLibraryId} style={{ justifyContent: "center" }}>
             {uploading ? <><Loader2 size={15} className="ws-spin" />{t("docs.uploading")}</> : <><UploadCloud size={15} />{t("docs.upload")}</>}
           </button>
+
+          <SourceIngestPanel
+            libraryId={activeLibraryId}
+            disabled={uploading}
+            onIngested={async (document) => {
+              await loadDocuments();
+              await loadLibraries();
+              setSelectedId(document.id);
+            }}
+          />
 
           {error ? (
             <div style={{ display: "flex", gap: 8, color: "var(--ws-red)", fontSize: 12 }}>

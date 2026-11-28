@@ -291,6 +291,8 @@ explorer = [
   "websockets>=15.0.1",
   "python-multipart>=0.0.7",
   "defusedxml>=0.7.1",
+  "sqlalchemy>=2.0.0",
+  "psycopg2-binary>=2.9.9",
   "semantica[parse-pdf]",
   "semantica[llm-openai]",
 ]

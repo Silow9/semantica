@@ -14,6 +14,7 @@ from ..documents_store import MAX_FILES_PER_REQUEST, DocumentLibraryError, Docum
 from ..graph_library import GraphLibraryError
 from ..model_settings import ModelSettingsStore
 from ..session import GraphSession
+from ..source_ingest import SourceIngestError, ingest_source, source_kinds
 from .model_settings import get_model_settings
 
 router = APIRouter(tags=["Documents"])
@@ -137,6 +138,29 @@ async def build_options(models: ModelSettingsStore = Depends(get_model_settings)
         "methods": [{"id": method, "available": available[method]} for method in NER_METHODS],
         "default": default_method(models),
     }
+
+
+@router.get("/api/documents/source-kinds")
+async def list_source_kinds():
+    return {"kinds": source_kinds()}
+
+
+class IngestSourceRequest(BaseModel):
+    kind: str
+    library_id: str | None = None
+    params: dict[str, Any] = {}
+
+
+@router.post("/api/documents/ingest-source")
+async def ingest_document_source(body: IngestSourceRequest, store: DocumentStore = Depends(get_document_store)):
+    try:
+        store.list_documents(body.library_id)
+        parsed = await asyncio.to_thread(ingest_source, body.kind, body.params)
+        return {"document": store.add_source(body.kind, parsed, body.library_id)}
+    except DocumentLibraryError as exc:
+        raise _library_error(exc) from exc
+    except SourceIngestError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
 @router.get("/api/documents/{document_id}")

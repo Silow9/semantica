@@ -141,6 +141,51 @@ test("library cards expose edit, delete, and the modification time", async () =>
   });
 });
 
+test("library page fetches other sources into the open library", async () => {
+  const fetchMock = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    const body = typeof init?.body === "string" ? init.body : undefined;
+    calls.push({ method, url, body });
+    if (url.includes("/api/documents/source-kinds")) {
+      return json({ kinds: [{ id: "web", missing: [] }, { id: "repo", missing: ["GitPython"] }] });
+    }
+    if (url.includes("/api/documents/ingest-source")) return json({ document: { id: "b".repeat(32) } });
+    if (url.includes("/api/document-libraries")) return json(libraries);
+    if (url.includes("/api/documents/build-options")) {
+      return json({ methods: [{ id: "pattern", available: true }], default: "pattern" });
+    }
+    if (url.includes("/api/documents/build-status")) {
+      return json({ active: false, document_id: null, steps: [] });
+    }
+    if (url.includes("/api/documents")) return json({ documents: [] });
+    return json({ detail: "missing" }, 404);
+  };
+  window.fetch = fetchMock;
+  globalThis.fetch = fetchMock;
+
+  const view = render(<DocumentsWorkspace />);
+  fireEvent.click(await view.findByText("合同库"));
+  assert.ok(await view.findByText("其他来源"));
+  await waitFor(() => {
+    assert.match(view.getByRole("button", { name: "Git 仓库" }).getAttribute("title") ?? "", /GitPython/);
+  });
+
+  fireEvent.click(view.getByRole("button", { name: "网页" }));
+  fireEvent.change(view.getByLabelText("URL"), { target: { value: "https://example.com" } });
+  fireEvent.click(view.getByRole("button", { name: "拉取到集成库" }));
+
+  await waitFor(() => {
+    const call = calls.find((entry) => entry.method === "POST" && entry.url.includes("/api/documents/ingest-source"));
+    assert.ok(call);
+    const payload = JSON.parse(call.body ?? "{}") as { kind: string; library_id: string; params: Record<string, string> };
+    assert.equal(payload.kind, "web");
+    assert.equal(payload.library_id, libraryId);
+    assert.equal(payload.params.url, "https://example.com");
+    assert.equal(payload.params.mode, "url");
+  });
+});
+
 test("detail page menu edits and deletes the open library", async () => {
   window.confirm = () => true;
   const fetchMock = async (input: RequestInfo | URL, init?: RequestInit) => {

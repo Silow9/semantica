@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .ragflow_parser import parse_bytes
+from .source_ingest import parse_parquet
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_FILES_PER_REQUEST = 20
@@ -78,9 +79,28 @@ class DocumentStore:
                 "warnings": [],
                 "error": f"Upload exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit.",
             }
+        elif Path(safe_name).suffix.lower() == ".parquet":
+            parsed = parse_parquet(safe_name, data)
         else:
             parsed = parse_bytes(safe_name, data)
             parsed["size"] = len(data)
+        return self._save(parsed, data, library_id)
+
+    def add_source(self, kind: str, parsed: dict[str, Any], library_id: str | None = None) -> dict[str, Any]:
+        name = " ".join(str(parsed.get("name") or kind).split())[:255] or kind
+        payload = {
+            "name": name,
+            "size": sum(len(item.get("text") or "") for item in parsed["items"]),
+            "parser": parsed["parser"],
+            "format": parsed["format"],
+            "encoding": "",
+            "items": parsed["items"],
+            "warnings": [],
+            "error": None,
+        }
+        return self._save(payload, None, library_id, source=kind)
+
+    def _save(self, parsed: dict[str, Any], data: bytes | None, library_id: str | None, source: str = "upload") -> dict[str, Any]:
         document_id = uuid.uuid4().hex
         record = {
             "id": document_id,
@@ -93,6 +113,7 @@ class DocumentStore:
             "item_count": len(parsed["items"]),
             "warnings": parsed["warnings"],
             "error": parsed["error"],
+            "source": source,
         }
         with self._lock:
             self._ensure_libraries_locked()
@@ -102,7 +123,8 @@ class DocumentStore:
             record["library_id"] = chosen
         target = self.root / document_id
         target.mkdir(parents=True, exist_ok=True)
-        (target / "source.bin").write_bytes(data)
+        if data is not None:
+            (target / "source.bin").write_bytes(data)
         (target / "parsed.json").write_text(
             json.dumps({"items": parsed["items"]}, ensure_ascii=False),
             encoding="utf-8",
