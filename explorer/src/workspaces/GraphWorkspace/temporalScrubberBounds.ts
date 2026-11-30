@@ -44,3 +44,19 @@ export function resolvePlayStepMs(minBound: Date, maxBound: Date): number {
   const span = maxBound.getTime() - minBound.getTime();
   return Math.max(ONE_DAY_MS, Math.round(span / PLAY_FRAMES));
 }
+
+/**
+ * Initial visible window only. The navigable min/max stay on resolveScrubberBounds,
+ * so the axis can still be moved to any start and end inside that range.
+ * The cutoff is the current system time; the window opens 12 calendar months earlier.
+ */
+export function resolveTimelineDisplayWindow(
+  now: Date,
+  minBound: Date,
+  maxBound: Date,
+): { start: Date; end: Date } {
+  const end = clamp(now, minBound, maxBound);
+  const start = new Date(end.getTime());
+  start.setMonth(start.getMonth() - 12);
+  return { start: clamp(start, minBound, end), end };
+}

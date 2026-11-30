@@ -5,7 +5,7 @@ import type { TimelineOptions } from "vis-timeline";
 import "vis-timeline/styles/vis-timeline-graph2d.css";
 import { useI18n } from "../../i18n";
 import { GRAPH_THEME } from "./graphTheme";
-import { DEFAULT_MIN_DATE, resolvePlayStepMs, resolveScrubberBounds } from "./temporalScrubberBounds";
+import { resolvePlayStepMs, resolveScrubberBounds, resolveTimelineDisplayWindow } from "./temporalScrubberBounds";
 
 export interface TimelinePanelProps {
   onTimeChange: (time: Date) => void;
@@ -62,10 +62,10 @@ export function TimelinePanel({ onTimeChange, minDate, maxDate }: TimelinePanelP
   const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
   const timelineRef = useRef<Timeline | null>(null);
-  const playheadRef = useRef<Date>(DEFAULT_MIN_DATE);
   const playIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const userAdjustedRef = useRef(false);
+  const expectedWindowRef = useRef<{ start: number; end: number } | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [displayDate, setDisplayDate] = useState(formatPlayheadLabel(DEFAULT_MIN_DATE));
 
   // Captured once per mount so re-renders keep the same reference and do not
   // retrigger the timeline effect below.
@@ -74,19 +74,26 @@ export function TimelinePanel({ onTimeChange, minDate, maxDate }: TimelinePanelP
     () => resolveScrubberBounds({ minDate, maxDate, now }),
     [maxDate, minDate, now],
   );
+  const initialWindow = useMemo(
+    () => resolveTimelineDisplayWindow(now, minBound, maxBound),
+    [maxBound, minBound, now],
+  );
+  const playheadRef = useRef<Date>(defaultTime);
+  const [displayDate, setDisplayDate] = useState(formatPlayheadLabel(defaultTime));
+  const [visibleRange, setVisibleRange] = useState(initialWindow);
 
   useEffect(() => {
     if (!containerRef.current) return;
 
-    const timeline = timelineRef.current;
+    let timeline = timelineRef.current;
     if (!timeline) {
       const items = new DataSet([]);
       const options: TimelineOptions = {
         height: "100%",
         min: minBound,
         max: maxBound,
-        start: minBound,
-        end: maxBound,
+        start: initialWindow.start,
+        end: initialWindow.end,
         showCurrentTime: false,
         zoomable: true,
         moveable: true,
@@ -100,31 +107,58 @@ export function TimelinePanel({ onTimeChange, minDate, maxDate }: TimelinePanelP
         stack: false,
       } as TimelineOptions;
 
-      const nextTimeline = new Timeline(containerRef.current, items, options);
-      timelineRef.current = nextTimeline;
+      timeline = new Timeline(containerRef.current, items, options);
+      timelineRef.current = timeline;
+      expectedWindowRef.current = { start: initialWindow.start.getTime(), end: initialWindow.end.getTime() };
       playheadRef.current = defaultTime;
-      nextTimeline.addCustomTime(defaultTime, PLAYHEAD_ID);
-      nextTimeline.on("timechange", (props: { id: string; time: Date }) => {
+      timeline.addCustomTime(defaultTime, PLAYHEAD_ID);
+      timeline.on("timechange", (props: { id: string; time: Date }) => {
         if (props.id !== PLAYHEAD_ID) return;
         playheadRef.current = props.time;
-        nextTimeline.setCustomTime(props.time, PLAYHEAD_ID);
+        timeline?.setCustomTime(props.time, PLAYHEAD_ID);
         onTimeChange(props.time);
         setDisplayDate(formatPlayheadLabel(props.time));
       });
+      timeline.on("rangechanged", () => {
+        const current = timelineRef.current;
+        if (!current) return;
+        const nextWindow = current.getWindow();
+        setVisibleRange({ start: nextWindow.start, end: nextWindow.end });
+        const expected = expectedWindowRef.current;
+        const matchesExpected = expected
+          && Math.abs(nextWindow.start.getTime() - expected.start) < 1000
+          && Math.abs(nextWindow.end.getTime() - expected.end) < 1000;
+        if (!matchesExpected) {
+          userAdjustedRef.current = true;
+        }
+      });
       onTimeChange(defaultTime);
       setDisplayDate(formatPlayheadLabel(defaultTime));
-      return () => {
-        nextTimeline.destroy();
-        timelineRef.current = null;
-      };
+      setVisibleRange(initialWindow);
+      return;
     }
 
-    timeline.setOptions({ min: minBound, max: maxBound, start: minBound, end: maxBound });
-    playheadRef.current = defaultTime;
-    timeline.setCustomTime(defaultTime, PLAYHEAD_ID);
-    onTimeChange(defaultTime);
-    setDisplayDate(formatPlayheadLabel(defaultTime));
-  }, [defaultTime, maxBound, minBound, onTimeChange]);
+    timeline.setOptions({ min: minBound, max: maxBound });
+    if (!userAdjustedRef.current) {
+      const nextWindow = resolveTimelineDisplayWindow(now, minBound, maxBound);
+      expectedWindowRef.current = { start: nextWindow.start.getTime(), end: nextWindow.end.getTime() };
+      timeline.setWindow(nextWindow.start, nextWindow.end, { animation: false });
+      setVisibleRange(nextWindow);
+    }
+    const currentPlayhead = playheadRef.current;
+    const clampedPlayhead = currentPlayhead < minBound ? minBound : currentPlayhead > maxBound ? maxBound : currentPlayhead;
+    if (clampedPlayhead.getTime() !== currentPlayhead.getTime()) {
+      playheadRef.current = clampedPlayhead;
+      timeline.setCustomTime(clampedPlayhead, PLAYHEAD_ID);
+      onTimeChange(clampedPlayhead);
+      setDisplayDate(formatPlayheadLabel(clampedPlayhead));
+    }
+  }, [defaultTime, initialWindow, maxBound, minBound, now, onTimeChange]);
+
+  useEffect(() => () => {
+    timelineRef.current?.destroy();
+    timelineRef.current = null;
+  }, []);
 
   const startPlay = useCallback(() => {
     if (playIntervalRef.current) return;
@@ -184,7 +218,7 @@ export function TimelinePanel({ onTimeChange, minDate, maxDate }: TimelinePanelP
       </div>
 
       <div style={{ position: "absolute", top: 5, left: 100, fontSize: 10, fontWeight: 600, letterSpacing: "0.1em", color: GRAPH_THEME.ui.text.subtle, textTransform: "uppercase", pointerEvents: "none", zIndex: 2 }}>
-        {t("temporal.scrubber", { start: minBound.getFullYear(), end: maxBound.getFullYear() })}
+        {t("temporal.scrubber", { start: visibleRange.start.getFullYear(), end: visibleRange.end.getFullYear() })}
       </div>
 
       <div className="sem-timeline-wrap" style={{ flex: 1, overflow: "hidden", position: "relative" }}>

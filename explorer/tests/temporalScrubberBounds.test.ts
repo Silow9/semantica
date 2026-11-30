@@ -5,6 +5,7 @@ import {
   DEFAULT_MIN_DATE,
   resolvePlayStepMs,
   resolveScrubberBounds,
+  resolveTimelineDisplayWindow,
 } from "../src/workspaces/GraphWorkspace/temporalScrubberBounds.ts";
 
 const NOW = new Date("2026-09-09T10:30:00Z");
@@ -110,4 +111,32 @@ test("play step: a span of hours still advances by at least a day", () => {
   const maxBound = new Date("2026-09-09T06:00:00Z");
 
   assert.equal(resolvePlayStepMs(minBound, maxBound), 1000 * 60 * 60 * 24);
+});
+
+test("timeline display window is the past 12 calendar months ending at system time", () => {
+  const now = new Date(2026, 10, 30, 15, 23, 0);
+  const bounds = resolveScrubberBounds({ minDate: "1970-01-01T00:00:00Z", now });
+  const { start, end } = resolveTimelineDisplayWindow(now, bounds.minBound, bounds.maxBound);
+
+  assert.equal(end.getTime(), now.getTime());
+  assert.equal(start.getFullYear(), 2025);
+  assert.equal(start.getMonth(), 10);
+  assert.equal(start.getDate(), 30);
+  assert.equal(start.getHours(), 15);
+  assert.equal(start.getMinutes(), 23);
+  assert.ok(start.getTime() > bounds.minBound.getTime());
+  assert.ok(end.getTime() <= bounds.maxBound.getTime());
+});
+
+test("timeline display window stays inside the calculated bounds when that range is shorter", () => {
+  const now = new Date(2026, 10, 30, 15, 23, 0);
+  const bounds = resolveScrubberBounds({
+    minDate: "2026-06-01T00:00:00Z",
+    maxDate: "2026-09-01T00:00:00Z",
+    now,
+  });
+  const { start, end } = resolveTimelineDisplayWindow(now, bounds.minBound, bounds.maxBound);
+
+  assert.equal(start.getTime(), bounds.minBound.getTime());
+  assert.equal(end.getTime(), bounds.maxBound.getTime());
 });
