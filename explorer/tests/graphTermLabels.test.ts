@@ -13,6 +13,7 @@ test("graph term labels stay canonical in English and translate in Chinese", () 
   assert.equal(translateRelationType("possesses"), "possesses");
   assert.equal(translateRelationType("mentions"), "mentions");
   assert.equal(translateNodeType("Person"), "Person");
+  assert.equal(translateRelationType("wasDerivedFrom"), "wasDerivedFrom");
 
   setLocale("zh");
   assert.equal(translateRelationType("possesses"), relationCatalogs.zh.possesses);
@@ -23,6 +24,10 @@ test("graph term labels stay canonical in English and translate in Chinese", () 
   assert.equal(translateNodeType("ORGANIZATION"), nodeTypeCatalogs.zh.organization);
   assert.equal(translateNodeType("document"), nodeTypeCatalogs.zh.document);
   assert.equal(translateRelationType("custom_link"), "custom link");
+  assert.equal(translateRelationType("wasDerivedFrom"), relationCatalogs.zh.was_derived_from);
+  assert.equal(translateRelationType("rdfs:domain"), relationCatalogs.zh["rdfs:domain"]);
+  assert.equal(translateRelationType("rdfs:range"), relationCatalogs.zh["rdfs:range"]);
+  assert.equal(translateRelationType("wasGeneratedBy"), relationCatalogs.zh.was_generated_by);
 
   setLocale("en");
 });
