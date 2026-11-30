@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ReactFlow,
   Background,
@@ -27,11 +27,14 @@ import {
 import { loadOntologyEntityOwner, loadOntologyGraph } from "./api";
 import type { OntologyGraphEdge, OntologyGraphNode } from "./api";
 import {
+  EDITOR_COLUMN_X,
   isEditableEntityType,
   ONTOLOGY_MINIMAP_THEME,
   resolveEditorOntology,
+  stackedEditorPosition,
 } from "./ontologyEditorModel";
 import type { EditorEntityType, RegistryEntry } from "./ontologyEditorModel";
+import type { MessageKey } from "../../i18n/messages";
 import { clearEntitySelection, readOntologyUrlState, writeEntitySelection } from "./ontologyUrlState";
 import { useI18n } from "../../i18n";
 
@@ -39,6 +42,7 @@ type OntologyNodeData = {
   label?: string;
   type?: string;
   entityType?: EditorEntityType;
+  highlighted?: boolean;
 };
 
 type OntologyNode = Node<OntologyNodeData>;
@@ -46,7 +50,7 @@ type OntologyEdge = Edge<Record<string, unknown>>;
 
 const nodeTypes = {
   classNode: ({ data }: { data: OntologyNodeData }) => (
-    <div style={classNodeStyle}>
+    <div style={classNodeStyle(Boolean(data.highlighted))}>
       <Handle type="target" position={Position.Left} style={handleStyle} />
       <div style={classNodeHeader}>{data.label}</div>
       <div style={classNodeSub}>{data.type}</div>
@@ -98,18 +102,22 @@ const ontologyFlowThemeCss = `
   }
 `;
 
-const classNodeStyle: React.CSSProperties = {
-  padding: "12px 16px",
-  borderRadius: "8px",
-  background: "linear-gradient(135deg, rgba(74, 163, 255, 0.15), rgba(74, 163, 255, 0.05))",
-  border: "1px solid rgba(127, 208, 255, 0.3)",
-  color: "#ebf3ff",
-  fontSize: "13px",
-  fontWeight: "600",
-  minWidth: "140px",
-  textAlign: "center",
-  boxShadow: "0 4px 12px rgba(0, 0, 0, 0.2)",
-};
+function classNodeStyle(highlighted: boolean): React.CSSProperties {
+  return {
+    padding: "12px 16px",
+    borderRadius: "8px",
+    background: "linear-gradient(135deg, rgba(74, 163, 255, 0.15), rgba(74, 163, 255, 0.05))",
+    border: highlighted ? "2px solid #7fd0ff" : "1px solid rgba(127, 208, 255, 0.3)",
+    color: "#ebf3ff",
+    fontSize: "13px",
+    fontWeight: "600",
+    minWidth: "140px",
+    textAlign: "center",
+    boxShadow: highlighted
+      ? "0 0 0 4px rgba(74, 163, 255, 0.35)"
+      : "0 4px 12px rgba(0, 0, 0, 0.2)",
+  };
+}
 
 const classNodeHeader: React.CSSProperties = {
   fontSize: "14px",
@@ -135,6 +143,88 @@ interface DraftDiff {
   added_axioms: Record<string, any>[];
   removed_axioms: Record<string, any>[];
   annotation_changes: Record<string, Record<string, any>>;
+}
+
+function detailTitleKey(entityType: EditorEntityType | undefined): MessageKey {
+  switch (entityType) {
+    case "property":
+      return "editor.property";
+    case "ontology":
+      return "editor.ontology";
+    case "external":
+      return "editor.external";
+    case "individual":
+      return "editor.individual";
+    case "restriction":
+      return "editor.restriction";
+    case "axiom":
+      return "editor.axiom";
+    default:
+      return "editor.class";
+  }
+}
+
+function applyDraftLabel(prev: DraftDiff, entityType: EditorEntityType | undefined, id: string, label: string): DraftDiff {
+  switch (entityType) {
+    case "property":
+      return {
+        ...prev,
+        modified_properties: { ...prev.modified_properties, [id]: { label } },
+      };
+    case "class":
+      return {
+        ...prev,
+        modified_classes: { ...prev.modified_classes, [id]: { label } },
+      };
+    case "restriction":
+      return {
+        ...prev,
+        added_restrictions: prev.added_restrictions.map((item) => (
+          item.id === id ? { ...item, label } : item
+        )),
+      };
+    case "axiom":
+      return {
+        ...prev,
+        added_axioms: prev.added_axioms.map((item) => (
+          item.id === id ? { ...item, label } : item
+        )),
+      };
+    default:
+      return prev;
+  }
+}
+
+function applyDraftRemoval(prev: DraftDiff, entityType: EditorEntityType | undefined, id: string): DraftDiff {
+  switch (entityType) {
+    case "property":
+      return { ...prev, removed_properties: [...prev.removed_properties, id] };
+    case "class":
+      return { ...prev, removed_classes: [...prev.removed_classes, id] };
+    case "restriction":
+      return {
+        ...prev,
+        added_restrictions: prev.added_restrictions.filter((item) => item.id !== id),
+      };
+    case "axiom":
+      return {
+        ...prev,
+        added_axioms: prev.added_axioms.filter((item) => item.id !== id),
+      };
+    default:
+      return prev;
+  }
+}
+
+function withHighlightedNode(nodes: OntologyNode[], created: OntologyNode): OntologyNode[] {
+  return [
+    ...nodes.map((node) => (
+      node.data.highlighted || node.selected
+        ? { ...node, selected: false, data: { ...node.data, highlighted: false } }
+        : node
+    )),
+    created,
+  ];
 }
 
 function requestedEntityUri(): string {
@@ -170,20 +260,37 @@ function layoutEditorNodes(inputNodes: OntologyNode[]): OntologyNode[] {
   const targets = inputNodes.filter((node) => (
     node.data.entityType === "class" || node.data.entityType === "external"
   ));
+  const individuals = inputNodes.filter((node) => node.data.entityType === "individual");
+  const restrictions = inputNodes.filter((node) => node.data.entityType === "restriction");
+  const axioms = inputNodes.filter((node) => node.data.entityType === "axiom");
   const context = inputNodes.filter((node) => (
     node.data.entityType !== "property"
     && node.data.entityType !== "class"
     && node.data.entityType !== "external"
+    && node.data.entityType !== "individual"
+    && node.data.entityType !== "restriction"
+    && node.data.entityType !== "axiom"
   ));
-  const height = Math.max(360, Math.max(properties.length, targets.length) * 180);
+  const columnCount = Math.max(
+    properties.length,
+    targets.length,
+    individuals.length,
+    restrictions.length,
+    axioms.length,
+  );
+  const height = Math.max(360, columnCount * 180);
   const positions = new Map<string, { x: number; y: number }>();
+  const place = (column: OntologyNode[], x: number) => {
+    column.forEach((node, index) => {
+      positions.set(node.id, { x, y: ((index + 1) * height) / (column.length + 1) });
+    });
+  };
 
-  properties.forEach((node, index) => {
-    positions.set(node.id, { x: 0, y: ((index + 1) * height) / (properties.length + 1) });
-  });
-  targets.forEach((node, index) => {
-    positions.set(node.id, { x: 600, y: ((index + 1) * height) / (targets.length + 1) });
-  });
+  place(properties, EDITOR_COLUMN_X.property);
+  place(targets, EDITOR_COLUMN_X.class);
+  place(individuals, EDITOR_COLUMN_X.individual);
+  place(restrictions, EDITOR_COLUMN_X.restriction);
+  place(axioms, EDITOR_COLUMN_X.axiom);
   context.forEach((node, index) => {
     positions.set(node.id, { x: 300 + index * 220, y: height + 120 });
   });
@@ -228,11 +335,13 @@ export function OntologyEditor() {
   const [nodes, setNodes, onNodesChange] = useNodesState<OntologyNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<OntologyEdge>([]);
   const [selectedElement, setSelectedElement] = useState<OntologyNode | OntologyEdge | null>(null);
-  const hasDetailPanel = selectedElement !== null;
   const [registry, setRegistry] = useState<RegistryEntry[]>([]);
   const [ontologyUri, setOntologyUri] = useState<string>("");
   const [flowInstance, setFlowInstance] = useState<ReactFlowInstance<OntologyNode, OntologyEdge> | null>(null);
   const [isLoadingGraph, setIsLoadingGraph] = useState(false);
+  const [graphVersion, setGraphVersion] = useState(0);
+  const [focusRequest, setFocusRequest] = useState<{ nonce: number; ids: string[] } | null>(null);
+  const focusAttempt = useRef(0);
   const [graphError, setGraphError] = useState("");
   const [unownedEntity, setUnownedEntity] = useState("");
   const [draftDiff, setDraftDiff] = useState<DraftDiff>({
@@ -289,11 +398,13 @@ export function OntologyEditor() {
       setNodes([]);
       setEdges([]);
       setSelectedElement(null);
+      setFocusRequest(null);
       return;
     }
 
     const controller = new AbortController();
     setIsLoadingGraph(true);
+    setFocusRequest(null);
     setGraphError("");
     loadOntologyGraph(ontologyUri, controller.signal)
       .then((payload) => {
@@ -302,6 +413,7 @@ export function OntologyEditor() {
         setEdges(elements.edges);
         const requested = requestedEntityUri();
         setSelectedElement(elements.nodes.find((node) => node.id === requested) || null);
+        setGraphVersion((version) => version + 1);
       })
       .catch((error) => {
         if (controller.signal.aborted) return;
@@ -318,78 +430,139 @@ export function OntologyEditor() {
   }, [ontologyUri, setEdges, setNodes]);
 
   useEffect(() => {
-    if (!flowInstance || nodes.length === 0) return;
+    if (!flowInstance || graphVersion === 0) return;
     const frame = window.requestAnimationFrame(() => {
+      if (flowInstance.getNodes().length === 0) return;
       void flowInstance.fitView({ padding: 0.22, duration: 320, maxZoom: 1.25 });
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [flowInstance, hasDetailPanel, nodes.length, ontologyUri]);
+  }, [flowInstance, graphVersion]);
+
+  useEffect(() => {
+    if (!focusRequest || !flowInstance) return;
+    let cancelled = false;
+    focusAttempt.current += 1;
+    const attempt = focusAttempt.current;
+    let frames = 0;
+    const tryFocus = () => {
+      if (cancelled || attempt !== focusAttempt.current) return;
+      const ready = focusRequest.ids.every((id) => {
+        const node = flowInstance.getNode(id);
+        return Boolean(node && ((node.measured?.width ?? 0) > 0 || (node.width ?? 0) > 0));
+      });
+      if (!ready && frames < 8) {
+        frames += 1;
+        window.requestAnimationFrame(tryFocus);
+        return;
+      }
+      void flowInstance.fitView({
+        nodes: focusRequest.ids.map((id) => ({ id })),
+        padding: 0.6,
+        duration: 420,
+        maxZoom: 1.35,
+      });
+    };
+    const frame = window.requestAnimationFrame(tryFocus);
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frame);
+    };
+  }, [focusRequest, flowInstance]);
 
   const onConnect = useCallback(
     (params: Connection) => setEdges((eds) => addEdge({ ...params, markerEnd: { type: MarkerType.ArrowClosed } }, eds)),
     [setEdges]
   );
 
+  const revealNode = useCallback((created: OntologyNode) => {
+    setNodes((current) => withHighlightedNode(current, created));
+    setSelectedElement(created);
+    setFocusRequest((previous) => ({ nonce: (previous?.nonce ?? 0) + 1, ids: [created.id] }));
+  }, [setNodes]);
+
   const addClass = useCallback(() => {
     const newId = `class_${Date.now()}`;
-    const newNode: OntologyNode = {
+    revealNode({
       id: newId,
       type: "classNode",
-      position: { x: Math.random() * 400, y: Math.random() * 300 },
-      data: { label: t("editor.newClass"), type: "owl:Class", entityType: "class" },
-    };
-    setNodes((nds) => [...nds, newNode]);
+      position: stackedEditorPosition(nodes, EDITOR_COLUMN_X.class),
+      selected: true,
+      data: { label: t("editor.newClass"), type: "owl:Class", entityType: "class", highlighted: true },
+    });
     setDraftDiff((prev) => ({
       ...prev,
       added_classes: [...prev.added_classes, newId],
     }));
-  }, [setNodes]);
+  }, [nodes, revealNode, t]);
 
   const addProperty = useCallback(() => {
-    if (nodes.length < 2) {
-      alert(t("editor.needTwoClasses"));
-      return;
-    }
     const newId = `prop_${Date.now()}`;
-    const newEdge: OntologyEdge = {
+    const target = nodes.find((node) => node.data.entityType === "class");
+    revealNode({
       id: newId,
-      source: nodes[0].id,
-      target: nodes[1].id,
-      label: "hasProperty",
-      type: "smoothstep",
-      animated: true,
-    };
-    setEdges((eds) => [...eds, newEdge]);
+      type: "classNode",
+      position: stackedEditorPosition(nodes, EDITOR_COLUMN_X.property),
+      selected: true,
+      data: { label: t("editor.newProperty"), type: "owl:ObjectProperty", entityType: "property", highlighted: true },
+    });
+    if (target) {
+      setEdges((current) => [...current, {
+        id: `edge_${newId}`,
+        source: newId,
+        target: target.id,
+        label: "hasProperty",
+        type: "smoothstep",
+        markerEnd: { type: MarkerType.ArrowClosed },
+      }]);
+    }
     setDraftDiff((prev) => ({
       ...prev,
       added_properties: [...prev.added_properties, newId],
     }));
-  }, [nodes, setEdges]);
+  }, [nodes, revealNode, setEdges, t]);
 
   const addIndividual = useCallback(() => {
     const newId = `ind_${Date.now()}`;
-    const newNode: OntologyNode = {
+    revealNode({
       id: newId,
       type: "classNode",
-      position: { x: Math.random() * 400, y: Math.random() * 300 },
-      data: { label: t("editor.newIndividual"), type: "owl:NamedIndividual", entityType: "external" },
-    };
-    setNodes((nds) => [...nds, newNode]);
-  }, [setNodes]);
+      position: stackedEditorPosition(nodes, EDITOR_COLUMN_X.individual),
+      selected: true,
+      data: { label: t("editor.newIndividual"), type: "owl:NamedIndividual", entityType: "individual", highlighted: true },
+    });
+  }, [nodes, revealNode, t]);
 
   const addRestriction = useCallback(() => {
+    const newId = `restriction_${Date.now()}`;
+    const label = t("editor.newRestriction");
+    revealNode({
+      id: newId,
+      type: "classNode",
+      position: stackedEditorPosition(nodes, EDITOR_COLUMN_X.restriction),
+      selected: true,
+      data: { label, type: "owl:Restriction", entityType: "restriction", highlighted: true },
+    });
     setDraftDiff((prev) => ({
       ...prev,
-      added_restrictions: [...prev.added_restrictions, { type: "someValuesFrom", value: "" }],
+      added_restrictions: [...prev.added_restrictions, { id: newId, type: "someValuesFrom", value: "", label }],
     }));
-  }, []);
+  }, [nodes, revealNode, t]);
 
   const addAxiom = useCallback(() => {
+    const newId = `axiom_${Date.now()}`;
+    const label = t("editor.newAxiom");
+    revealNode({
+      id: newId,
+      type: "classNode",
+      position: stackedEditorPosition(nodes, EDITOR_COLUMN_X.axiom),
+      selected: true,
+      data: { label, type: "owl:Axiom", entityType: "axiom", highlighted: true },
+    });
     setDraftDiff((prev) => ({
       ...prev,
-      added_axioms: [...prev.added_axioms, { type: "subClassOf", value: "" }],
+      added_axioms: [...prev.added_axioms, { id: newId, type: "subClassOf", value: "", label }],
     }));
-  }, []);
+  }, [nodes, revealNode, t]);
 
   const autoLayout = useCallback(() => {
     setNodes(layoutEditorNodes(nodes));
@@ -452,9 +625,7 @@ export function OntologyEditor() {
         }));
       } else if (isEditableEntityType(target.data.entityType)) {
         setNodes((nds) => nds.filter((n) => n.id !== target.id));
-        setDraftDiff((prev) => target.data.entityType === "property"
-          ? { ...prev, removed_properties: [...prev.removed_properties, target.id] }
-          : { ...prev, removed_classes: [...prev.removed_classes, target.id] });
+        setDraftDiff((prev) => applyDraftRemoval(prev, target.data.entityType, target.id));
       }
       setSelectedElement(null);
     }
@@ -469,15 +640,7 @@ export function OntologyEditor() {
         setNodes((nds) =>
           nds.map((n) => (n.id === target.id ? { ...n, data: { ...n.data, label: newLabel } } : n))
         );
-        setDraftDiff((prev) => target.data.entityType === "property"
-          ? {
-              ...prev,
-              modified_properties: { ...prev.modified_properties, [target.id]: { label: newLabel } },
-            }
-          : {
-              ...prev,
-              modified_classes: { ...prev.modified_classes, [target.id]: { label: newLabel } },
-            });
+        setDraftDiff((prev) => applyDraftLabel(prev, target.data.entityType, target.id, newLabel));
       }
     }
     setShowContext(null);
@@ -583,7 +746,7 @@ export function OntologyEditor() {
           <Plus size={14} />
           {t("editor.addClass")}
         </button>
-        <button style={toolbarButtonStyle} onClick={addProperty} disabled={nodes.length < 2}>
+        <button style={toolbarButtonStyle} onClick={addProperty}>
           <GitBranch size={14} />
           {t("editor.addProperty")}
         </button>
@@ -677,13 +840,7 @@ export function OntologyEditor() {
             <h3 style={{ margin: "0 0 16px", color: "#ebf3ff", fontSize: "16px" }}>
               {"source" in selectedElement
                 ? t("editor.relationship")
-                : selectedElement.data.entityType === "property"
-                  ? t("editor.property")
-                  : selectedElement.data.entityType === "ontology"
-                    ? t("editor.ontology")
-                    : selectedElement.data.entityType === "external"
-                      ? t("editor.external")
-                      : t("editor.class")}
+                : t(detailTitleKey(selectedElement.data.entityType))}
             </h3>
             <div style={{ marginBottom: "12px" }}>
               <label style={{ display: "block", color: "#8fa8c6", fontSize: "12px", marginBottom: "4px" }}>
@@ -705,29 +862,25 @@ export function OntologyEditor() {
                     readOnly={!isEditableEntityType(selectedElement.data.entityType)}
                     onChange={(e) => {
                       if (!isEditableEntityType(selectedElement.data.entityType)) return;
+                      const label = e.target.value;
                       setNodes((nds) =>
                         nds.map((n) =>
                           n.id === selectedElement.id
-                            ? { ...n, data: { ...n.data, label: e.target.value } }
+                            ? { ...n, data: { ...n.data, label } }
                             : n
                         )
                       );
-                      setDraftDiff((prev) => ({
-                        ...prev,
-                        ...(selectedElement.data.entityType === "property"
-                          ? {
-                              modified_properties: {
-                                ...prev.modified_properties,
-                                [selectedElement.id]: { label: e.target.value },
-                              },
-                            }
-                          : {
-                              modified_classes: {
-                                ...prev.modified_classes,
-                                [selectedElement.id]: { label: e.target.value },
-                              },
-                            }),
-                      }));
+                      setSelectedElement((current) => (
+                        current && !("source" in current) && current.id === selectedElement.id
+                          ? { ...current, data: { ...current.data, label } }
+                          : current
+                      ));
+                      setDraftDiff((prev) => applyDraftLabel(
+                        prev,
+                        selectedElement.data.entityType,
+                        selectedElement.id,
+                        label,
+                      ));
                     }}
                     style={{
                       width: "100%",

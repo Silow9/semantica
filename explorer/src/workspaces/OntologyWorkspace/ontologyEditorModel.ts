@@ -1,4 +1,36 @@
-export type EditorEntityType = "ontology" | "class" | "property" | "external";
+export type EditorEntityType =
+  | "ontology"
+  | "class"
+  | "property"
+  | "individual"
+  | "restriction"
+  | "axiom"
+  | "external";
+
+// Columns match the initial graph layout: properties on the left, classes in
+// the middle, and locally added terms in their own columns so a new node is
+// not dropped on top of an existing one.
+export const EDITOR_COLUMN_X = {
+  property: 0,
+  class: 600,
+  individual: 900,
+  restriction: 1200,
+  axiom: 1500,
+} as const;
+
+export function stackedEditorPosition(
+  nodes: ReadonlyArray<{ position: { x: number; y: number } }>,
+  x: number,
+  gap = 180,
+): { x: number; y: number } {
+  let lowest = -gap;
+  for (const node of nodes) {
+    if (Math.abs(node.position.x - x) < 40) {
+      lowest = Math.max(lowest, node.position.y);
+    }
+  }
+  return { x, y: lowest + gap };
+}
 
 export type RegistryEntry = {
   uri: string;
@@ -83,5 +115,9 @@ export function inferOntologyUri(
 }
 
 export function isEditableEntityType(entityType?: EditorEntityType): boolean {
-  return entityType === "class" || entityType === "property";
+  return entityType === "class"
+    || entityType === "property"
+    || entityType === "individual"
+    || entityType === "restriction"
+    || entityType === "axiom";
 }

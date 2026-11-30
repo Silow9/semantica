@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  EDITOR_COLUMN_X,
   inferOntologyUri,
   isEditableEntityType,
   resolveEditorOntology,
+  stackedEditorPosition,
   ONTOLOGY_MINIMAP_THEME,
 } from "../src/workspaces/OntologyWorkspace/ontologyEditorModel";
 
@@ -42,11 +44,30 @@ test("an explicit owner missing from the registry is used, not quietly replaced"
   );
 });
 
-test("only draft-supported class and property nodes are editable", () => {
+test("draft-backed terms are editable and imported reference terms are not", () => {
   assert.equal(isEditableEntityType("class"), true);
   assert.equal(isEditableEntityType("property"), true);
+  assert.equal(isEditableEntityType("individual"), true);
+  assert.equal(isEditableEntityType("restriction"), true);
+  assert.equal(isEditableEntityType("axiom"), true);
   assert.equal(isEditableEntityType("ontology"), false);
   assert.equal(isEditableEntityType("external"), false);
+});
+
+test("a newly added term stacks under the last node in its column", () => {
+  const position = stackedEditorPosition(
+    [
+      { position: { x: EDITOR_COLUMN_X.class, y: 40 } },
+      { position: { x: EDITOR_COLUMN_X.class, y: 220 } },
+      { position: { x: EDITOR_COLUMN_X.property, y: 400 } },
+    ],
+    EDITOR_COLUMN_X.class,
+  );
+  assert.deepEqual(position, { x: EDITOR_COLUMN_X.class, y: 400 });
+  assert.deepEqual(stackedEditorPosition([], EDITOR_COLUMN_X.axiom), {
+    x: EDITOR_COLUMN_X.axiom,
+    y: 0,
+  });
 });
 
 test("the ontology minimap has an explicit dark, high-contrast theme", () => {
