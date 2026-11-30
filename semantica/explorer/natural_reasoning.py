@@ -30,7 +30,8 @@ Rule syntax:
 - Prefer binary conclusions predicate(?a, ?b), because binary conclusions become edges in the knowledge graph.
 
 Content rules:
-- Extract only facts the user stated or that the existing graph facts provide. Do not invent facts.
+- Extract only facts the user stated, that the existing graph facts provide, or that a node detail states. Do not invent facts.
+- Lines under "Node details" name the entities in the graph facts and may include quantities. Turn one into a fact only when the question needs it; do not copy a detail line as a fact.
 - Write rules that capture the inference the user is asking for. If the user only states facts and asks a question, write the rule that would answer it.
 - Reuse the same predicate name for the same relation in facts and rules so the rules can match.
 - If the request contains nothing to reason about, return {"facts": [], "rules": []}.
@@ -52,10 +53,12 @@ class NaturalReasoningError(RuntimeError):
     """The LLM reply could not be turned into facts and rules."""
 
 
-def build_prompt(text: str, graph_facts: list[str]) -> str:
+def build_prompt(text: str, graph_facts: list[str], node_notes: list[str] | None = None) -> str:
     parts = [f"User request:\n{text.strip()}"]
     if graph_facts:
         parts.append("Existing graph facts you may use:\n" + "\n".join(graph_facts))
+    if node_notes:
+        parts.append("Node details for those facts:\n" + "\n".join(node_notes))
     return "\n\n".join(parts)
 
 
@@ -117,8 +120,9 @@ def generate_facts_and_rules(
     settings: dict[str, str],
     text: str,
     graph_facts: list[str] | None = None,
+    node_notes: list[str] | None = None,
 ) -> tuple[list[str], list[str], str, str]:
-    prompt = build_prompt(text, graph_facts or [])
+    prompt = build_prompt(text, graph_facts or [], node_notes)
     last_error: Exception | None = None
     for extra in _JSON_EXTRAS:
         try:

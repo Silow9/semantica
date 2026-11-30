@@ -52,7 +52,26 @@ _FACT_RE = re.compile(r"^(?P<predicate>[A-Za-z_][\w:-]*)\((?P<args>.*)\)$")
 _LINK_PREDICTION_MAX_NODES = 10_000
 _LINK_PREDICTION_MAX_EDGES = 50_000
 _link_prediction_semaphore = asyncio.Semaphore(2)
-_NATURAL_REASONING_GRAPH_FACTS = 200
+_NATURAL_REASONING_GRAPH_FACTS = 1000
+_NODE_NOTE_CHARS = 160
+_NODE_PROPERTY_CHARS = 80
+_NODE_PROPERTY_LIMIT = 6
+_GENERIC_NODE_TYPES = {"", "entity", "node", "thing"}
+_SKIP_NODE_PROPERTY_KEYS = {
+    "content",
+    "text",
+    "label",
+    "name",
+    "x",
+    "y",
+    "z",
+    "embedding",
+    "embeddings",
+    "vector",
+    "vectors",
+    "valid_from",
+    "valid_until",
+}
 
 
 def _safe_dict(obj) -> dict:
@@ -377,17 +396,109 @@ async def run_reasoning(
     return await _reason(body, session)
 
 
-def _graph_facts(session: GraphSession) -> List[str]:
-    facts = []
-    for edge in list(session.graph.edges):
-        if len(facts) >= _NATURAL_REASONING_GRAPH_FACTS:
+def _mentioned(question: str, *parts: object) -> bool:
+    haystack = question.casefold()
+    for part in parts:
+        text = " ".join(str(part or "").split())
+        if len(text) >= 2 and text.casefold() in haystack:
+            return True
+    return False
+
+
+def _edge_relevance(edge, nodes: Dict[str, object], question: str) -> int:
+    if not question.strip():
+        return 0
+    score = 0
+    for node_id in (str(edge.source_id), str(edge.target_id)):
+        node = nodes.get(node_id)
+        content = getattr(node, "content", "") if node is not None else ""
+        node_type = getattr(node, "node_type", "") if node is not None else ""
+        if _mentioned(question, node_id, content):
+            score += 2
+        elif node_type.casefold() not in _GENERIC_NODE_TYPES and _mentioned(question, node_type):
+            score += 1
+    edge_type = str(edge.edge_type or "")
+    if edge_type.casefold() not in {"", "related_to"} and _mentioned(question, edge_type):
+        score += 1
+    return score
+
+
+def _brief_properties(node) -> str:
+    merged: Dict[str, object] = {}
+    for source in (getattr(node, "properties", None), getattr(node, "metadata", None)):
+        for key, value in (source or {}).items():
+            merged.setdefault(str(key), value)
+    chunks: List[str] = []
+    for key, value in merged.items():
+        lowered = key.casefold()
+        if lowered in _SKIP_NODE_PROPERTY_KEYS or "embed" in lowered or "vector" in lowered:
+            continue
+        if isinstance(value, (dict, list, tuple, set)):
+            continue
+        text = " ".join(str(value).split())
+        if not text or len(text) > _NODE_PROPERTY_CHARS:
+            continue
+        chunks.append(f"{key}={text}")
+        if len(chunks) >= _NODE_PROPERTY_LIMIT:
+            break
+    return "; ".join(chunks)
+
+
+def _node_note(node) -> Optional[str]:
+    node_id = str(getattr(node, "node_id", "") or "")
+    label = " ".join(str(getattr(node, "content", "") or "").split())
+    node_type = " ".join(str(getattr(node, "node_type", "") or "").split())
+    properties = _brief_properties(node)
+    label_is_id = not label or label == node_id
+    type_is_generic = node_type.casefold() in _GENERIC_NODE_TYPES
+    if label_is_id and type_is_generic and not properties:
+        return None
+    parts = [f"- id={node_id}"]
+    if not label_is_id:
+        parts.append(f"name={label[:_NODE_NOTE_CHARS]}")
+    if node_type and not type_is_generic:
+        parts.append(f"type={node_type}")
+    if properties:
+        parts.append(properties)
+    return " ".join(parts)
+
+
+def _graph_context(
+    session: GraphSession,
+    question: str = "",
+    fact_limit: int = _NATURAL_REASONING_GRAPH_FACTS,
+) -> Tuple[List[str], List[str]]:
+    """Logic facts for the rule engine, plus readable notes the model can use."""
+    nodes = session.graph.nodes
+    ranked = [
+        edge
+        for _, edge in sorted(
+            enumerate(session.graph.edges),
+            key=lambda item: (-_edge_relevance(item[1], nodes, question), item[0]),
+        )
+    ]
+    facts: List[str] = []
+    notes: List[str] = []
+    seen: set[str] = set()
+    for edge in ranked:
+        if len(facts) >= fact_limit:
             break
         source, target = str(edge.source_id), str(edge.target_id)
         if any(char in source + target for char in ",()"):
             continue
         predicate = re.sub(r"\W+", "_", str(edge.edge_type or "related_to")).strip("_") or "related_to"
         facts.append(f"{predicate}({source}, {target})")
-    return facts
+        for node_id in (source, target):
+            if node_id in seen:
+                continue
+            seen.add(node_id)
+            node = nodes.get(node_id)
+            if node is None:
+                continue
+            note = _node_note(node)
+            if note:
+                notes.append(note)
+    return facts, notes
 
 
 @router.post("/api/reason/title", response_model=SessionTitleResponse)
@@ -414,10 +525,12 @@ async def run_natural_reasoning(
     if not models.is_configured("llm"):
         raise HTTPException(status_code=503, detail="LLM endpoint is not configured.")
 
-    graph_facts = await asyncio.to_thread(_graph_facts, session) if body.use_graph_facts else []
+    graph_facts, node_notes = (
+        await asyncio.to_thread(_graph_context, session, body.text) if body.use_graph_facts else ([], [])
+    )
     try:
         facts, rules, answer, reason = await asyncio.to_thread(
-            generate_facts_and_rules, models.resolved("llm"), body.text, graph_facts
+            generate_facts_and_rules, models.resolved("llm"), body.text, graph_facts, node_notes
         )
     except Exception as exc:
         logger.warning("Natural-language reasoning failed: %s", exc)
