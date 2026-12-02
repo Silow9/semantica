@@ -13,8 +13,8 @@ SYSTEM_PROMPT = """You convert a user's natural-language description into input 
 Reply with a single JSON object and nothing else:
 {"facts": ["..."], "rules": ["..."], "answer": "...", "reason": "..."}
 
-answer is a short verdict in the same language as the user. For a capacity question it must say whether to accept with the machines already running, accept only by starting spare machines, or reject.
-reason is one or two sentences in that same language and must cite the quantities behind the verdict, such as how many pieces the running machines can finish before the deadline and how many the full workshop can finish.
+answer is a short verdict in the same language as the user.
+reason is one or two sentences in that same language and must cite the facts behind the verdict.
 
 Fact syntax:
 - predicate(subject, object), one fact per array item. Unary facts predicate(subject) are allowed.
@@ -35,9 +35,9 @@ Content rules:
 - Write rules that capture the inference the user is asking for. If the user only states facts and asks a question, write the rule that would answer it.
 - Reuse the same predicate name for the same relation in facts and rules so the rules can match.
 - If the request contains nothing to reason about, return {"facts": [], "rules": []}.
-- Keep it short: at most 8 facts and 3 rules. A quantity is one fact, such as running_machines(workshop, 36). Never expand a count into one fact per item.
+- Keep it short: at most 8 facts and 3 rules. A quantity is one fact, such as count(batch, 12). Never expand a count into one fact per item.
 - The engine only checks whether each condition exactly matches a listed fact. It cannot multiply, compare numbers, or compute a new value.
-- When the question needs arithmetic, calculate it yourself and add the result as a fact. Then write one rule whose every condition is copied from those facts and whose conclusion states the answer. Example: IF order_quantity(订单, 500000) AND available_output(车间, 449280) THEN needs_spare_machines(订单, 车间)."""
+- When the question needs arithmetic or a numeric comparison, calculate it yourself and add that result as a fact. Then write one rule whose conditions are copied from those facts and whose conclusion states the answer. Two quantity facts in one rule are not a comparison."""
 
 _MAX_TOKENS = 2000
 _TIMEOUT = 90.0
