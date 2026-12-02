@@ -358,6 +358,10 @@ class OntologyIngestor:
         for s, p, o in graph.triples((None, RDF.type, RDF.Property)):
             if str(s) not in properties: # Don't overwrite if already found as specific type
                 self._add_property(graph, s, "annotation", properties) # Default to annotation or generic
+
+        for marker in (OWL.TransitiveProperty, OWL.SymmetricProperty):
+            for subject in graph.subjects(RDF.type, marker):
+                self._add_property(graph, subject, "object", properties)
         
         ontology["properties"] = list(properties.values())
         
@@ -405,6 +409,22 @@ class OntologyIngestor:
         )
         if ranges:
             prop_def["range"] = ranges[0] if len(ranges) == 1 else ranges
+
+        characteristics = []
+        for rdf_type in graph.objects(subject, RDF.type):
+            local = self._get_local_name(str(rdf_type))
+            if local in {"TransitiveProperty", "SymmetricProperty"} and local not in characteristics:
+                characteristics.append(local)
+        if characteristics:
+            prop_def["characteristics"] = characteristics
+
+        inverses = sorted(
+            str(inverse)
+            for inverse in graph.objects(subject, OWL.inverseOf)
+            if isinstance(inverse, rdflib.URIRef)
+        )
+        if inverses:
+            prop_def["inverse"] = inverses[0] if len(inverses) == 1 else inverses
             
         properties_dict[uri] = prop_def
 

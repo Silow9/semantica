@@ -11,10 +11,11 @@ from .model_settings import chat
 SYSTEM_PROMPT = """You convert a user's natural-language description into input for a forward-chaining rule engine.
 
 Reply with a single JSON object and nothing else:
-{"facts": ["..."], "rules": ["..."], "answer": "...", "reason": "..."}
+{"facts": ["..."], "rules": ["..."], "answer": "...", "reason": "...", "options": [{"label": "...", "detail": "...", "assumption": "..."}]}
 
 answer is a short verdict in the same language as the user.
 reason is one or two sentences in that same language and must cite the facts behind the verdict.
+options lists up to 3 next decisions the user could take. label is a short choice in the user's language. detail is one sentence. assumption is one fact in the fact syntax that becomes true if the user picks it, or "" when the choice adds no fact. Prefer assumptions that use the ontology predicates. Return an empty options array when there is no useful next decision.
 
 Fact syntax:
 - predicate(subject, object), one fact per array item. Unary facts predicate(subject) are allowed.
@@ -37,7 +38,9 @@ Content rules:
 - If the request contains nothing to reason about, return {"facts": [], "rules": []}.
 - Keep it short: at most 8 facts and 3 rules. A quantity is one fact, such as count(batch, 12). Never expand a count into one fact per item.
 - The engine only checks whether each condition exactly matches a listed fact. It cannot multiply, compare numbers, or compute a new value.
-- When the question needs arithmetic or a numeric comparison, calculate it yourself and add that result as a fact. Then write one rule whose conditions are copied from those facts and whose conclusion states the answer. Two quantity facts in one rule are not a comparison."""
+- When the question needs arithmetic or a numeric comparison, calculate it yourself and add that result as a fact. Then write one rule whose conditions are copied from those facts and whose conclusion states the answer. Two quantity facts in one rule are not a comparison.
+- If an ontology vocabulary is provided, use its predicate names exactly instead of inventing a new name for the same relation.
+- When earlier rounds are provided, continue from the last chosen decision. Do not repeat an earlier verdict as the new answer unless the new facts change it."""
 
 _MAX_TOKENS = 2000
 _TIMEOUT = 90.0
@@ -53,13 +56,75 @@ class NaturalReasoningError(RuntimeError):
     """The LLM reply could not be turned into facts and rules."""
 
 
-def build_prompt(text: str, graph_facts: list[str], node_notes: list[str] | None = None) -> str:
+def build_prompt(
+    text: str,
+    graph_facts: list[str],
+    node_notes: list[str] | None = None,
+    ontology_notes: str | None = None,
+    earlier_rounds: str | None = None,
+) -> str:
     parts = [f"User request:\n{text.strip()}"]
+    if earlier_rounds:
+        parts.append(earlier_rounds)
     if graph_facts:
         parts.append("Existing graph facts you may use:\n" + "\n".join(graph_facts))
     if node_notes:
         parts.append("Node details for those facts:\n" + "\n".join(node_notes))
+    if ontology_notes:
+        parts.append(ontology_notes)
     return "\n\n".join(parts)
+
+
+def format_earlier_rounds(turns: list[dict[str, Any]], assumption: str = "") -> str:
+    blocks: list[str] = []
+    for index, turn in enumerate(turns, start=1):
+        question = _plain_text(turn.get("question"))
+        if not question:
+            continue
+        lines = [f"Round {index}", f"Question: {question}"]
+        answer = _plain_text(turn.get("answer"))
+        if answer:
+            lines.append(f"Conclusion: {answer}")
+        chosen = _plain_text(turn.get("chosen_option"))
+        if chosen:
+            lines.append(f"Chosen decision: {chosen}")
+        inferred = _string_list(turn.get("inferred_facts"))
+        if inferred:
+            lines.append("Inferred facts:\n" + "\n".join(inferred[:20]))
+        blocks.append("\n".join(lines))
+    if assumption:
+        blocks.append(f"The selected decision adds this fact: {assumption}")
+    if not blocks:
+        return ""
+    return (
+        "Earlier rounds. Continue from the last chosen decision.\n\n"
+        + "\n\n".join(blocks)
+    )
+
+
+def _options(value: Any) -> list[dict[str, str]]:
+    if not isinstance(value, list):
+        return []
+    options: list[dict[str, str]] = []
+    for item in value:
+        if len(options) >= 3:
+            break
+        if isinstance(item, str):
+            label = _plain_text(item)
+            detail = ""
+            assumption = ""
+        elif isinstance(item, dict):
+            label = _plain_text(item.get("label") or item.get("title"))
+            detail = _plain_text(item.get("detail") or item.get("description"))
+            assumption = _plain_text(item.get("assumption"))
+        else:
+            continue
+        if not label:
+            continue
+        if assumption and not re.match(r"^[A-Za-z_][\w:-]*\([^()\n]*\)$", assumption):
+            assumption = ""
+        options.append({"label": label[:80], "detail": detail[:240], "assumption": assumption[:240]})
+    return options
 
 
 def _extract_json(reply: str) -> dict[str, Any]:
@@ -121,8 +186,10 @@ def generate_facts_and_rules(
     text: str,
     graph_facts: list[str] | None = None,
     node_notes: list[str] | None = None,
-) -> tuple[list[str], list[str], str, str]:
-    prompt = build_prompt(text, graph_facts or [], node_notes)
+    ontology_notes: str | None = None,
+    earlier_rounds: str | None = None,
+) -> tuple[list[str], list[str], str, str, list[dict[str, str]]]:
+    prompt = build_prompt(text, graph_facts or [], node_notes, ontology_notes, earlier_rounds)
     last_error: Exception | None = None
     for extra in _JSON_EXTRAS:
         try:
@@ -138,5 +205,6 @@ def generate_facts_and_rules(
             _string_list(data.get("rules")),
             _plain_text(data.get("answer")),
             _plain_text(data.get("reason")),
+            _options(data.get("options")),
         )
     raise NaturalReasoningError(str(last_error) if last_error else "LLM request failed")

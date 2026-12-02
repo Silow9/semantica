@@ -7,12 +7,13 @@ import logging
 import re
 from typing import Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import ValidationError
 
 from ..dependencies import get_session
 from ..model_settings import ModelSettingsStore
-from ..natural_reasoning import generate_facts_and_rules, summarize_session_title
+from ..natural_reasoning import format_earlier_rounds, generate_facts_and_rules, summarize_session_title
+from ..ontology_reasoning import OntologyContext, build_ontology_context, canonical_fact, split_inference
 from ..schemas import (
     DedupRequest,
     DedupResponse,
@@ -57,6 +58,8 @@ _NODE_NOTE_CHARS = 160
 _NODE_PROPERTY_CHARS = 80
 _NODE_PROPERTY_LIMIT = 6
 _GENERIC_NODE_TYPES = {"", "entity", "node", "thing"}
+_STRUCTURAL_PREDICATES = {"instance_of", "subClassOf"}
+_INFERENCE_ROUNDS = 20
 _SKIP_NODE_PROPERTY_KEYS = {
     "content",
     "text",
@@ -144,27 +147,35 @@ def _run_fallback_reasoner(facts: List[str], rules: List[str]) -> List[str]:
     inferred: List[str] = []
     known = set(facts)
 
-    for rule in rules:
-        parsed_rule = _parse_rule(rule)
-        if parsed_rule is None:
-            continue
-        antecedents, consequent = parsed_rule
-        bindings_list: List[Dict[str, str]] = [{}]
-        for antecedent in antecedents:
-            next_bindings: List[Dict[str, str]] = []
+    for _round in range(_INFERENCE_ROUNDS):
+        added = False
+        for rule in rules:
+            parsed_rule = _parse_rule(rule)
+            if parsed_rule is None:
+                continue
+            antecedents, consequent = parsed_rule
+            bindings_list: List[Dict[str, str]] = [{}]
+            for antecedent in antecedents:
+                next_bindings: List[Dict[str, str]] = []
+                for bindings in bindings_list:
+                    for fact in parsed_facts:
+                        matched = _match_pattern(antecedent, fact, bindings)
+                        if matched is not None:
+                            next_bindings.append(matched)
+                bindings_list = next_bindings
+                if not bindings_list:
+                    break
             for bindings in bindings_list:
-                for fact in parsed_facts:
-                    matched = _match_pattern(antecedent, fact, bindings)
-                    if matched is not None:
-                        next_bindings.append(matched)
-            bindings_list = next_bindings
-            if not bindings_list:
-                break
-        for bindings in bindings_list:
-            candidate = _instantiate(consequent, bindings)
-            if candidate not in known:
-                known.add(candidate)
-                inferred.append(candidate)
+                candidate = _instantiate(consequent, bindings)
+                if candidate not in known:
+                    known.add(candidate)
+                    inferred.append(candidate)
+                    parsed = _parse_fact(candidate)
+                    if parsed is not None:
+                        parsed_facts.append(parsed)
+                    added = True
+        if not added:
+            break
     return inferred
 
 
@@ -360,21 +371,24 @@ async def detect_duplicates(
         raise HTTPException(status_code=422, detail=f"Dedup scan failed: {exc}")
 
 
-async def _reason(body: ReasoningRequest, session: GraphSession) -> ReasoningResponse:
+def _infer_facts(facts: List[str], rules: List[str]) -> List[str]:
     inferred_facts: List[str] = []
     try:
         from ...reasoning.reasoner import Reasoner
 
         reasoner = Reasoner()
-        inferred = await asyncio.to_thread(reasoner.infer_facts, body.facts, body.rules)
+        inferred = reasoner.infer_facts(facts, rules)
         if isinstance(inferred, list):
-            inferred_facts = inferred
-        if not inferred_facts:
-            inferred_facts = _run_fallback_reasoner(body.facts, body.rules)
-    except ImportError:
-        inferred_facts = _run_fallback_reasoner(body.facts, body.rules)
+            inferred_facts = [str(item) for item in inferred]
     except Exception:
-        inferred_facts = _run_fallback_reasoner(body.facts, body.rules)
+        inferred_facts = []
+    if not inferred_facts:
+        inferred_facts = _run_fallback_reasoner(facts, rules)
+    return inferred_facts
+
+
+async def _reason(body: ReasoningRequest, session: GraphSession) -> ReasoningResponse:
+    inferred_facts = await asyncio.to_thread(_infer_facts, body.facts, body.rules)
 
     added_edges = 0
     if body.apply_to_graph and inferred_facts:
@@ -516,9 +530,26 @@ async def summarize_reasoning_title(
     return SessionTitleResponse(title=title)
 
 
+def _writable_facts(facts: List[str]) -> List[str]:
+    chosen: List[str] = []
+    for fact in facts:
+        parsed = _parse_fact(fact)
+        if parsed is None or parsed[0] in _STRUCTURAL_PREDICATES or len(parsed[1]) != 2:
+            continue
+        chosen.append(fact)
+    return chosen
+
+
+def _saved_alignments(request: Request) -> list:
+    from .ontology import _get_alignment_store
+
+    return list(_get_alignment_store(request).values())
+
+
 @router.post("/api/reason/natural", response_model=NaturalReasoningResponse)
 async def run_natural_reasoning(
     body: NaturalReasoningRequest,
+    request: Request,
     session: GraphSession = Depends(get_session),
     models: ModelSettingsStore = Depends(get_model_settings),
 ):
@@ -528,19 +559,67 @@ async def run_natural_reasoning(
     graph_facts, node_notes = (
         await asyncio.to_thread(_graph_context, session, body.text) if body.use_graph_facts else ([], [])
     )
+    ontology = OntologyContext()
+    if body.use_ontology:
+        alignments = _saved_alignments(request)
+        ontology = await asyncio.to_thread(build_ontology_context, session, body.text, alignments)
+    turns = [
+        {
+            "question": turn.question,
+            "answer": turn.answer,
+            "chosen_option": turn.chosen_option,
+            "inferred_facts": turn.inferred_facts[:20],
+        }
+        for turn in body.turns[-6:]
+    ]
+    if turns and body.chosen_option and not turns[-1]["chosen_option"]:
+        turns[-1]["chosen_option"] = body.chosen_option
+    assumption = canonical_fact(body.chosen_assumption) or ""
+    earlier = format_earlier_rounds(turns, assumption)
     try:
-        facts, rules, answer, reason = await asyncio.to_thread(
-            generate_facts_and_rules, models.resolved("llm"), body.text, graph_facts, node_notes
+        facts, rules, answer, reason, options = await asyncio.to_thread(
+            generate_facts_and_rules,
+            models.resolved("llm"),
+            body.text,
+            graph_facts,
+            node_notes,
+            ontology.prompt,
+            earlier,
         )
     except Exception as exc:
         logger.warning("Natural-language reasoning failed: %s", exc)
         raise HTTPException(status_code=502, detail=str(exc)[:400]) from exc
 
-    result = await _reason(
-        ReasoningRequest(facts=[*graph_facts, *facts], rules=rules, apply_to_graph=body.apply_to_graph),
-        session,
+    base_facts = [*graph_facts, *facts]
+    if assumption:
+        base_facts.append(assumption)
+    split = await asyncio.to_thread(split_inference, base_facts, rules, ontology, _infer_facts)
+    blocked = set(split.rejected)
+    writable = _writable_facts([fact for fact in split.inferred if fact not in blocked])
+    added_edges = 0
+    if body.apply_to_graph and writable:
+        added_edges = await asyncio.to_thread(
+            _apply_inferred_edges,
+            session,
+            writable,
+            ReasoningRequest(facts=base_facts, rules=rules, apply_to_graph=True),
+        )
+    return NaturalReasoningResponse(
+        inferred_facts=split.inferred,
+        rules_fired=len(split.inferred),
+        added_edges=added_edges,
+        mutated=added_edges > 0,
+        facts=facts,
+        rules=rules,
+        answer=answer,
+        reason=reason,
+        options=options,
+        ontology_facts=[*ontology.hierarchy_facts, *ontology.type_facts],
+        ontology_rules=ontology.builtin_rules,
+        ontology_inferred=[fact for fact in split.ontology_inferred if fact not in blocked],
+        model_inferred=[fact for fact in split.model_inferred if fact not in blocked],
+        rejected_facts=split.rejected,
     )
-    return NaturalReasoningResponse(**result.model_dump(), facts=facts, rules=rules, answer=answer, reason=reason)
 
 
 @router.post("/api/enrich/merge", response_model=MergeResponse)

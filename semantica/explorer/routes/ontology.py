@@ -768,7 +768,9 @@ def _convert_ontology_to_graph(ontology_dict: Dict[str, Any]) -> Tuple[List[Dict
             },
         }
         nodes.append(node)
-        
+        traits = _property_traits(prop)
+        node["properties"].update(traits["flags"])
+
         # Add domain and range edges
         for domain_uri in _as_uri_list(prop.get("domain")):
             edges.append({
@@ -784,8 +786,35 @@ def _convert_ontology_to_graph(ontology_dict: Dict[str, Any]) -> Tuple[List[Dict
                 "type": "rdfs:range",
                 "weight": 1.0,
             })
+        for inverse_uri in traits["inverses"]:
+            edges.append({
+                "source": prop_uri,
+                "target": inverse_uri,
+                "type": "owl:inverseOf",
+                "weight": 1.0,
+            })
     
     return nodes, edges
+
+
+def _property_traits(prop: Dict[str, Any]) -> Dict[str, Any]:
+    """Keep OWL property characteristics that the reasoning engine can turn into rules."""
+    flags: Dict[str, bool] = {}
+    raw = prop.get("characteristics") or []
+    if isinstance(raw, str):
+        raw = [raw]
+    for item in raw:
+        token = str(item).casefold()
+        if "transitive" in token:
+            flags["owl:transitive"] = True
+        if "symmetric" in token:
+            flags["owl:symmetric"] = True
+    if prop.get("transitive") is True:
+        flags["owl:transitive"] = True
+    if prop.get("symmetric") is True:
+        flags["owl:symmetric"] = True
+    inverses = _as_uri_list(prop.get("inverse") or prop.get("inverse_of") or prop.get("inverseOf"))
+    return {"flags": flags, "inverses": inverses}
 
 
 def _extract_namespace(uri: str) -> Optional[str]:

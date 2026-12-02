@@ -147,3 +147,61 @@ test("asks the AI for a session title only when reasoning runs", async () => {
   assert.equal(titleCalls, 1);
   assert.equal(view.getByRole("textbox").value, "来了一张50万件的订单，8小时内交，车间产能够不够接？");
 });
+
+test("continues the session when a suggested decision is chosen", async () => {
+  const bodies: Array<Record<string, unknown>> = [];
+  let reasonCalls = 0;
+  const fetchMock = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes("/api/reason/title")) {
+      return new Response(JSON.stringify({ title: "产能" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    reasonCalls += 1;
+    bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+    const payload = reasonCalls === 1
+      ? {
+          answer: "需要备用机",
+          inferred_facts: ["need_spare(order)"],
+          model_inferred: ["need_spare(order)"],
+          ontology_inferred: [],
+          options: [{ label: "启用备用机", detail: "把备用机投入生产", assumption: "use(order, spare)" }],
+          rules_fired: 1,
+          added_edges: 0,
+          mutated: false,
+        }
+      : {
+          answer: "可以接单",
+          inferred_facts: ["accept(order)"],
+          model_inferred: ["accept(order)"],
+          ontology_inferred: [],
+          options: [],
+          rules_fired: 1,
+          added_edges: 0,
+          mutated: false,
+        };
+    return new Response(JSON.stringify(payload), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  window.fetch = fetchMock;
+  globalThis.fetch = fetchMock;
+
+  const view = mount();
+  fireEvent.change(view.getByRole("textbox"), { target: { value: "订单能不能接" } });
+  fireEvent.click(view.getByRole("button", { name: "运行推理" }));
+  fireEvent.click(await view.findByRole("button", { name: /启用备用机/ }));
+
+  await view.findByText("可以接单");
+  assert.equal(reasonCalls, 2);
+  assert.equal(bodies[1].text, "启用备用机");
+  assert.equal(bodies[1].chosen_assumption, "use(order, spare)");
+  assert.equal(bodies[1].use_ontology, true);
+  const turns = bodies[1].turns as Array<Record<string, unknown>>;
+  assert.equal(turns[0].chosen_option, "启用备用机");
+  assert.equal(turns[0].question, "订单能不能接");
+  assert.ok(view.getByText("第 1 轮"));
+});

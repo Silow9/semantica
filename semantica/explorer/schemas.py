@@ -328,10 +328,27 @@ class SessionTitleResponse(BaseModel):
     title: str
 
 
+class ReasoningTurnInput(BaseModel):
+    question: str = ""
+    answer: str = ""
+    chosen_option: str = ""
+    inferred_facts: List[str] = Field(default_factory=list)
+
+
+class DecisionOption(BaseModel):
+    label: str
+    detail: str = ""
+    assumption: str = ""
+
+
 class NaturalReasoningRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=8000)
     apply_to_graph: bool = False
     use_graph_facts: bool = False
+    use_ontology: bool = False
+    turns: List[ReasoningTurnInput] = Field(default_factory=list)
+    chosen_option: str = ""
+    chosen_assumption: str = ""
 
 
 class NaturalReasoningResponse(ReasoningResponse):
@@ -339,6 +356,12 @@ class NaturalReasoningResponse(ReasoningResponse):
     rules: List[str] = Field(default_factory=list)
     answer: str = ""
     reason: str = ""
+    options: List[DecisionOption] = Field(default_factory=list)
+    ontology_facts: List[str] = Field(default_factory=list)
+    ontology_rules: List[str] = Field(default_factory=list)
+    ontology_inferred: List[str] = Field(default_factory=list)
+    model_inferred: List[str] = Field(default_factory=list)
+    rejected_facts: List[str] = Field(default_factory=list)
 
 
 class ExportRequest(BaseModel):

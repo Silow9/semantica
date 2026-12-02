@@ -9,6 +9,20 @@ const TEMPLATES: { labelKey: MessageKey; textKey: MessageKey }[] = [
   { labelKey: "reason.order", textKey: "reason.sampleOrder" },
 ];
 
+type DecisionOption = {
+  label: string;
+  detail?: string;
+  assumption?: string;
+};
+
+type ReasoningTurn = {
+  question: string;
+  answer?: string;
+  reason?: string;
+  chosenOption?: string;
+  inferredFacts?: string[];
+};
+
 type ReasoningResult = {
   facts?: string[];
   rules?: string[];
@@ -18,6 +32,12 @@ type ReasoningResult = {
   rules_fired?: number;
   added_edges?: number;
   mutated?: boolean;
+  options?: DecisionOption[];
+  ontology_facts?: string[];
+  ontology_rules?: string[];
+  ontology_inferred?: string[];
+  model_inferred?: string[];
+  rejected_facts?: string[];
 };
 
 const HISTORY_KEY = "semantica.reasoning.history";
@@ -31,8 +51,14 @@ type ReasoningHistoryEntry = {
   nameLocked?: boolean;
   applyToGraph: boolean;
   useGraphFacts: boolean;
+  useOntology?: boolean;
+  turns?: ReasoningTurn[];
   result?: ReasoningResult;
 };
+
+function isTurn(value: unknown): value is ReasoningTurn {
+  return !!value && typeof value === "object" && typeof (value as ReasoningTurn).question === "string";
+}
 
 function isHistoryEntry(value: unknown): value is ReasoningHistoryEntry {
   if (!value || typeof value !== "object") return false;
@@ -44,6 +70,8 @@ function isHistoryEntry(value: unknown): value is ReasoningHistoryEntry {
     && (entry.nameLocked === undefined || typeof entry.nameLocked === "boolean")
     && typeof entry.applyToGraph === "boolean"
     && typeof entry.useGraphFacts === "boolean"
+    && (entry.useOntology === undefined || typeof entry.useOntology === "boolean")
+    && (entry.turns === undefined || (Array.isArray(entry.turns) && entry.turns.every(isTurn)))
     && (entry.result === undefined || (!!entry.result && typeof entry.result === "object"));
 }
 
@@ -145,6 +173,8 @@ export function ReasoningWorkspace() {
   const [text, setText] = useState(() => t("reason.sampleOrder"));
   const [applyToGraph, setApplyToGraph] = useState(false);
   const [useGraphFacts, setUseGraphFacts] = useState(true);
+  const [useOntology, setUseOntology] = useState(true);
+  const [turns, setTurns] = useState<ReasoningTurn[]>([]);
   const [result, setResult] = useState<ReasoningResult | null>(null);
   const [isRunning, setIsRunning] = useState(false);
   const [error, setError] = useState("");
@@ -163,6 +193,10 @@ export function ReasoningWorkspace() {
   textRef.current = text;
   const historyRef = useRef(history);
   historyRef.current = history;
+  const turnsRef = useRef(turns);
+  turnsRef.current = turns;
+  const useOntologyRef = useRef(useOntology);
+  useOntologyRef.current = useOntology;
   const activeHistoryIdRef = useRef(activeHistoryId);
   activeHistoryIdRef.current = activeHistoryId;
 
@@ -189,17 +223,21 @@ export function ReasoningWorkspace() {
     })));
   }
 
-  async function handleRun() {
+  async function handleRun(input?: { text?: string; priorTurns?: ReasoningTurn[]; chosen?: DecisionOption }) {
     const token = runToken.current + 1;
     runToken.current = token;
     setRunId(token);
-    const requestText = text.trim();
+    const requestText = (input?.text ?? textRef.current).trim();
+    const requestTurns = input?.priorTurns ?? turnsRef.current;
     const requestApply = applyToGraph;
     const requestGraph = useGraphFacts;
+    const requestOntology = useOntologyRef.current;
     const requestId = activeHistoryIdRef.current || crypto.randomUUID();
+    setTurns(requestTurns);
+    if (input?.text !== undefined) setText(input.text);
     const nameLocked = historyRef.current.find((entry) => entry.id === requestId)?.nameLocked;
     const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (!nameLocked && requestText) {
+    if (!nameLocked && requestText && requestTurns.length === 0) {
       const titleRequest = titleToken.current + 1;
       titleToken.current = titleRequest;
       void fetch("/api/reason/title", {
@@ -228,7 +266,20 @@ export function ReasoningWorkspace() {
       const response = await fetch("/api/reason/natural", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: requestText, apply_to_graph: requestApply, use_graph_facts: requestGraph }),
+        body: JSON.stringify({
+          text: requestText,
+          apply_to_graph: requestApply,
+          use_graph_facts: requestGraph,
+          use_ontology: requestOntology,
+          chosen_option: input?.chosen?.label ?? "",
+          chosen_assumption: input?.chosen?.assumption ?? "",
+          turns: requestTurns.map((turn) => ({
+            question: turn.question,
+            answer: turn.answer ?? "",
+            chosen_option: turn.chosenOption ?? "",
+            inferred_facts: turn.inferredFacts ?? [],
+          })),
+        }),
       });
       const data = await response.json();
       if (token !== runToken.current) return;
@@ -241,6 +292,8 @@ export function ReasoningWorkspace() {
         text: requestText,
         applyToGraph: requestApply,
         useGraphFacts: requestGraph,
+        useOntology: requestOntology,
+        turns: requestTurns,
         result: data,
       };
       setHistory((current) => {
@@ -252,6 +305,8 @@ export function ReasoningWorkspace() {
               text: entry.text,
               applyToGraph: entry.applyToGraph,
               useGraphFacts: entry.useGraphFacts,
+              useOntology: entry.useOntology,
+              turns: requestTurns,
               result: data,
               ...(titled && !previous.nameLocked ? { name: titled } : {}),
             }
@@ -272,6 +327,22 @@ export function ReasoningWorkspace() {
     }
   }
 
+  function chooseOption(option: DecisionOption) {
+    const question = textRef.current.trim();
+    if (!question || !result) return;
+    const priorTurns: ReasoningTurn[] = [
+      ...turnsRef.current,
+      {
+        question,
+        answer: result.answer,
+        reason: result.reason,
+        chosenOption: option.label,
+        inferredFacts: result.inferred_facts ?? [],
+      },
+    ];
+    void handleRun({ text: option.label, priorTurns, chosen: option });
+  }
+
   function startNewSession() {
     const entry: ReasoningHistoryEntry = {
       id: crypto.randomUUID(),
@@ -279,11 +350,14 @@ export function ReasoningWorkspace() {
       text: "",
       applyToGraph,
       useGraphFacts,
+      useOntology,
+      turns: [],
     };
     runToken.current += 1;
     titleToken.current += 1;
     setRunId(runToken.current);
     setText("");
+    setTurns([]);
     setResult(null);
     setError("");
     setIsRunning(false);
@@ -301,6 +375,7 @@ export function ReasoningWorkspace() {
     setError("");
     setIsRunning(false);
     setHandoff("off");
+    setTurns([]);
     const sessionId = activeHistoryIdRef.current;
     const session = historyRef.current.find((entry) => entry.id === sessionId);
     if (session && !session.result) {
@@ -318,6 +393,8 @@ export function ReasoningWorkspace() {
     setText(entry.text);
     setApplyToGraph(entry.applyToGraph);
     setUseGraphFacts(entry.useGraphFacts);
+    setUseOntology(entry.useOntology ?? false);
+    setTurns(entry.turns ?? []);
     setResult(entry.result ?? null);
     setError("");
     setIsRunning(false);
@@ -361,7 +438,11 @@ export function ReasoningWorkspace() {
 
   const sequenceBusy = isRunning || handoff === "play";
 
-  const inferred = result?.inferred_facts ?? [];
+  const hasSplit = !!result && (result.model_inferred !== undefined || result.ontology_inferred !== undefined);
+  const modelInferred = hasSplit ? (result?.model_inferred ?? []) : (result?.inferred_facts ?? []);
+  const ontologyInferred = result?.ontology_inferred ?? [];
+  const rejected = result?.rejected_facts ?? [];
+  const options = result?.options ?? [];
 
   return (
     <div className="ws-page" style={{ flexDirection: "row" }}>
@@ -491,6 +572,19 @@ export function ReasoningWorkspace() {
 
         {/* Input area */}
         <div className="ws-scroll ws-padded" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          {turns.length > 0 ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {turns.map((turn, index) => (
+                <div key={`${turn.question}-${index}`} style={{ padding: "10px 12px", borderRadius: "var(--ws-radius-sm)", border: "1px solid var(--ws-border)", background: "var(--ws-surface)", display: "flex", flexDirection: "column", gap: 4 }}>
+                  <div className="ws-eyebrow">{t("reason.turn", { index: index + 1 })}</div>
+                  <div style={{ color: "var(--ws-text)", fontSize: 13, lineHeight: 1.5 }}>{turn.question}</div>
+                  {turn.answer ? <div style={{ color: "var(--ws-text-muted)", fontSize: 12, lineHeight: 1.5 }}>{turn.answer}</div> : null}
+                  {turn.chosenOption ? <div style={{ color: "#6ee7b7", fontSize: 12 }}>{t("reason.chosen", { option: turn.chosenOption })}</div> : null}
+                </div>
+              ))}
+            </div>
+          ) : null}
+
           <div>
             <label className="ws-label">{t("reason.input")}</label>
             <div className="ws-body" style={{ marginBottom: 8 }}>{t("reason.inputHelp")}</div>
@@ -504,6 +598,12 @@ export function ReasoningWorkspace() {
             />
           </div>
 
+          <ToggleRow checked={useOntology} onChange={(value) => {
+            setUseOntology(value);
+            const sessionId = activeHistoryIdRef.current;
+            if (!sessionId) return;
+            setHistory((current) => writeEntries(current.map((entry) => entry.id === sessionId ? { ...entry, useOntology: value } : entry)));
+          }} title={t("reason.useOntology")} help={t("reason.useOntologyHelp")} />
           <ToggleRow checked={useGraphFacts} onChange={(value) => {
             setUseGraphFacts(value);
             const sessionId = activeHistoryIdRef.current;
@@ -586,15 +686,40 @@ export function ReasoningWorkspace() {
                   ) : null}
                 </div>
               ) : null}
-              {inferred.length === 0 && !result.answer ? (
+              {options.length > 0 ? (
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  <div className="ws-eyebrow">{t("reason.options")}</div>
+                  <div className="ws-body">{t("reason.optionsHelp")}</div>
+                  {options.map((option) => (
+                    <button
+                      key={option.label}
+                      className="ws-btn ws-btn--ghost"
+                      disabled={sequenceBusy}
+                      onClick={() => chooseOption(option)}
+                      style={{ justifyContent: "flex-start", textAlign: "left", height: "auto", padding: "10px 12px" }}
+                    >
+                      <span style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                        <span>{option.label}</span>
+                        {option.detail ? <span style={{ color: "var(--ws-text-dim)", fontSize: 12, fontWeight: 500 }}>{option.detail}</span> : null}
+                        {option.assumption ? <code style={{ color: "var(--ws-text-muted)", fontSize: 11 }}>{t("reason.assumption", { fact: option.assumption })}</code> : null}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              {modelInferred.length === 0 && ontologyInferred.length === 0 && !result.answer ? (
                 <div className="ws-empty">
                   <div className="ws-empty-icon"><CheckCircle2 size={32} /></div>
                   <div className="ws-empty-title">{t("reason.complete")}</div>
                   <div className="ws-empty-body">{t("reason.none")}</div>
                 </div>
               ) : (
-                <StatementList title={t("reason.inferred")} icon={<CheckCircle2 size={11} />} items={inferred} accent />
+                <StatementList title={t("reason.modelInferred")} icon={<CheckCircle2 size={11} />} items={modelInferred} accent />
               )}
+              <StatementList title={t("reason.ontologyInferred")} icon={<CheckCircle2 size={11} />} items={ontologyInferred} accent />
+              <StatementList title={t("reason.rejected")} icon={<AlertCircle size={11} />} items={rejected} />
+              <StatementList title={t("reason.ontologyRules")} icon={<Workflow size={11} />} items={result.ontology_rules ?? []} />
+              <StatementList title={t("reason.ontologyFacts")} icon={<ListTree size={11} />} items={result.ontology_facts ?? []} />
               <StatementList title={t("reason.rules")} icon={<Workflow size={11} />} items={result.rules ?? []} />
               <StatementList title={t("reason.facts")} icon={<ListTree size={11} />} items={result.facts ?? []} />
             </div>

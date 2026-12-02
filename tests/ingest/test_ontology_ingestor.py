@@ -283,3 +283,24 @@ class TestOntologyIngestor:
         finally:
             if os.path.exists(tmp_path):
                 os.remove(tmp_path)
+
+
+def test_ingest_keeps_transitive_and_inverse_properties():
+    ttl = """
+    @prefix : <http://example.org/ontology/> .
+    @prefix owl: <http://www.w3.org/2002/07/owl#> .
+    :locatedIn a owl:ObjectProperty, owl:TransitiveProperty .
+    :treats a owl:ObjectProperty ; owl:inverseOf :treatedBy .
+    :treatedBy a owl:ObjectProperty .
+    """
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".ttl", mode="w", encoding="utf-8") as tmp:
+        tmp.write(ttl)
+        tmp_path = tmp.name
+    try:
+        properties = {item["name"]: item for item in OntologyIngestor().ingest_ontology(tmp_path).data["properties"]}
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+    assert "TransitiveProperty" in properties["locatedIn"]["characteristics"]
+    assert properties["treats"]["inverse"].endswith("treatedBy")
