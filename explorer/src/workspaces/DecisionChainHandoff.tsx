@@ -16,6 +16,7 @@ type ChainSource = {
   inferred_facts?: string[];
   answer?: string;
   reason?: string;
+  mutated?: boolean;
 };
 
 type ChainStep = {
@@ -455,9 +456,15 @@ export function DecisionChainHandoff({
 
   useEffect(() => {
     if (mode !== "weave" || !source || visible < steps.length) return;
-    const timer = window.setTimeout(() => setMode("pack"), HOLD_MS);
+    const timer = window.setTimeout(() => {
+      if (!source.mutated) {
+        onLandedRef.current(runId, false);
+        return;
+      }
+      setMode("pack");
+    }, HOLD_MS);
     return () => window.clearTimeout(timer);
-  }, [mode, source, visible, steps.length]);
+  }, [mode, source, visible, steps.length, runId]);
 
   useEffect(() => {
     if (mode !== "pack") return;
