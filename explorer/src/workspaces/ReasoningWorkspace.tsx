@@ -621,7 +621,7 @@ export function ReasoningWorkspace() {
           <div style={{ display: "flex", gap: 8 }}>
             <button
               className="ws-btn ws-btn--primary"
-              onClick={handleRun}
+              onClick={() => void handleRun()}
               disabled={sequenceBusy || !text.trim()}
               style={{ flex: 1, justifyContent: "center" }}
             >
