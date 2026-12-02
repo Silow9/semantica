@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { t, useI18n } from "../../i18n";
 import type { MessageKey } from "../../i18n/messages";
+import type { OntologyEntry } from "./types";
 
 const STATE_KEYS: Record<string, MessageKey> = {
   draft: "versions.state.draft",
@@ -13,6 +14,28 @@ const STATE_KEYS: Record<string, MessageKey> = {
 function stateLabel(state: string) {
   const key = STATE_KEYS[state];
   return key ? t(key) : state;
+}
+
+function formatWhen(date: string) {
+  const parsed = date ? new Date(date) : null;
+  if (!parsed || Number.isNaN(parsed.getTime())) return "";
+  return parsed.toLocaleString();
+}
+
+function formatStamp(author: string, date: string) {
+  const when = formatWhen(date);
+  return [author, when ? t("versions.modified", { date: when }) : ""].filter(Boolean).join(" • ");
+}
+
+function asList<T>(data: unknown): T[] {
+  return Array.isArray(data) ? data : [];
+}
+
+function versionQuery(ontologyUri: string, graphId: string) {
+  const params = new URLSearchParams();
+  if (ontologyUri) params.set("uri", ontologyUri);
+  if (graphId) params.set("graph_id", graphId);
+  return params.toString();
 }
 import {
   Layers,
@@ -27,6 +50,11 @@ import {
   ArrowRight,
   Scale,
 } from "lucide-react";
+
+interface GraphOption {
+  id: string;
+  name: string;
+}
 
 interface VersionEntry {
   version_id: string;
@@ -54,6 +82,9 @@ interface Proposal {
 
 export function VersionsTab() {
   const { t } = useI18n();
+  const [graphs, setGraphs] = useState<GraphOption[]>([]);
+  const [graphId, setGraphId] = useState("");
+  const [registry, setRegistry] = useState<OntologyEntry[]>([]);
   const [ontologyUri, setOntologyUri] = useState<string>("");
   const [versions, setVersions] = useState<VersionEntry[]>([]);
   const [proposals, setProposals] = useState<Proposal[]>([]);
@@ -69,10 +100,10 @@ export function VersionsTab() {
     if (!ontologyUri) return;
     setError("");
     try {
-      const response = await fetch(`/api/ontology/versions/${encodeURIComponent(ontologyUri)}`);
+      const response = await fetch(`/api/ontology/versions?${versionQuery(ontologyUri, graphId)}`);
       if (response.ok) {
         const data = await response.json();
-        setVersions(data);
+        setVersions(asList<VersionEntry>(data));
         if (response.status === 207) setError(data.message || t("versions.partialVersions"));
       } else {
         setError(t("versions.loadFailedStatus", { status: response.status }));
@@ -80,15 +111,16 @@ export function VersionsTab() {
     } catch (err) {
       setError(err instanceof Error ? err.message : t("versions.loadFailed"));
     }
-  }, [ontologyUri]);
+  }, [ontologyUri, graphId]);
 
   const loadProposals = useCallback(async () => {
+    if (!ontologyUri) return;
     setError("");
     try {
-      const response = await fetch("/api/ontology/proposals");
+      const response = await fetch(`/api/ontology/proposals?ontology_uri=${encodeURIComponent(ontologyUri)}`);
       if (response.ok) {
         const data = await response.json();
-        setProposals(data);
+        setProposals(asList<Proposal>(data));
         if (response.status === 207) setError(data.message || t("versions.partialProposals"));
       } else {
         setError(t("versions.proposalsFailedStatus", { status: response.status }));
@@ -96,18 +128,62 @@ export function VersionsTab() {
     } catch (err) {
       setError(err instanceof Error ? err.message : t("versions.proposalsFailed"));
     }
+  }, [ontologyUri]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/graphs")
+      .then((response) => (response.ok ? response.json() : Promise.reject(new Error(t("graphs.failed")))))
+      .then((data: { active_id?: string | null; graphs?: GraphOption[] }) => {
+        if (cancelled) return;
+        const options = Array.isArray(data.graphs) ? data.graphs : [];
+        setGraphs(options);
+        setGraphId((current) => current || data.active_id || options[0]?.id || "");
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : t("graphs.failed"));
+      });
+    return () => { cancelled = true; };
   }, []);
+
+  useEffect(() => {
+    if (!graphId) return;
+    let cancelled = false;
+    const query = new URLSearchParams({ graph_id: graphId });
+    fetch(`/api/ontology/registry?${query}`)
+      .then((response) => (response.ok ? response.json() : Promise.reject(new Error(t("versions.loadFailed")))))
+      .then((entries: unknown) => {
+        if (cancelled) return;
+        const list = asList<OntologyEntry>(entries);
+        setRegistry(list);
+        setOntologyUri((current) => (list.some((entry) => entry.uri === current) ? current : list[0]?.uri || ""));
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setRegistry([]);
+        setOntologyUri("");
+        setError(err instanceof Error ? err.message : t("versions.loadFailed"));
+      });
+    return () => { cancelled = true; };
+  }, [graphId]);
 
   useEffect(() => {
     let ignore = false;
     async function fetchInitial() {
+      if (!ontologyUri) {
+        if (!ignore) {
+          setVersions([]);
+          setProposals([]);
+        }
+        return;
+      }
       if (!ignore) setError("");
       try {
-        const propRes = await fetch("/api/ontology/proposals");
+        const propRes = await fetch(`/api/ontology/proposals?ontology_uri=${encodeURIComponent(ontologyUri)}`);
         if (propRes.ok) {
           const propData = await propRes.json();
           if (!ignore) {
-            setProposals(propData);
+            setProposals(asList<Proposal>(propData));
             if (propRes.status === 207) setError(propData.message || t("versions.partialProposals"));
           }
         } else if (!ignore) {
@@ -117,13 +193,12 @@ export function VersionsTab() {
         if (!ignore) setError(err instanceof Error ? err.message : t("versions.proposalsFailed"));
       }
 
-      if (!ontologyUri) return;
       try {
-        const verRes = await fetch(`/api/ontology/versions/${encodeURIComponent(ontologyUri)}`);
+        const verRes = await fetch(`/api/ontology/versions?${versionQuery(ontologyUri, graphId)}`);
         if (verRes.ok) {
           const verData = await verRes.json();
           if (!ignore) {
-            setVersions(verData);
+            setVersions(asList<VersionEntry>(verData));
             if (verRes.status === 207) setError(verData.message || t("versions.partialVersions"));
           }
         } else if (!ignore) {
@@ -135,7 +210,7 @@ export function VersionsTab() {
     }
     void fetchInitial();
     return () => { ignore = true; };
-  }, [ontologyUri]);
+  }, [ontologyUri, graphId]);
 
   const approveProposal = useCallback(async (proposalId: string) => {
     setError("");
@@ -209,7 +284,7 @@ export function VersionsTab() {
     setIsLoading(true);
     setError("");
     try {
-      const response = await fetch(`/api/ontology/versions/${encodeURIComponent(ontologyUri)}/compare`, {
+      const response = await fetch(`/api/ontology/versions/${encodeURIComponent(ontologyUri)}/compare?${versionQuery("", graphId)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -229,7 +304,7 @@ export function VersionsTab() {
     } finally {
       setIsLoading(false);
     }
-  }, [comparePair, ontologyUri]);
+  }, [comparePair, ontologyUri, graphId]);
 
   const getStateIcon = (state: string) => {
     switch (state) {
@@ -354,13 +429,38 @@ export function VersionsTab() {
     <div style={containerStyle}>
       <div style={headerStyle}>
         <h1 style={titleStyle}>{t("versions.title")}</h1>
-        <input
-          type="text"
-          placeholder={t("versions.uri")}
-          value={ontologyUri}
-          onChange={(e) => setOntologyUri(e.target.value)}
-          style={{ ...inputStyle, width: "300px", marginBottom: 0 }}
-        />
+        <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+          <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            <span style={{ color: "#8fa8c6", fontSize: 11, fontWeight: 600 }}>{t("versions.graph")}</span>
+            <select
+              aria-label={t("versions.graph")}
+              value={graphId}
+              onChange={(event) => {
+                setGraphId(event.target.value);
+                setRegistry([]);
+                setOntologyUri("");
+              }}
+              style={{ ...inputStyle, width: 220, marginBottom: 0 }}
+            >
+              {graphs.map((graph) => (
+                <option key={graph.id} value={graph.id}>{graph.name}</option>
+              ))}
+            </select>
+          </label>
+          <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            <span style={{ color: "#8fa8c6", fontSize: 11, fontWeight: 600 }}>{t("versions.ontology")}</span>
+            <select
+              aria-label={t("versions.ontology")}
+              value={ontologyUri}
+              onChange={(event) => setOntologyUri(event.target.value)}
+              style={{ ...inputStyle, width: 280, marginBottom: 0 }}
+            >
+              {registry.map((entry) => (
+                <option key={entry.uri} value={entry.uri}>{entry.name}</option>
+              ))}
+            </select>
+          </label>
+        </div>
       </div>
 
       {error ? <div style={errorStyle}>{error}</div> : null}
@@ -382,7 +482,7 @@ export function VersionsTab() {
                     {version.version_id}
                   </div>
                   <div style={{ color: "#8fa8c6", fontSize: "11px" }}>
-                    {version.author} • {new Date(version.date).toLocaleDateString()}
+                    {formatStamp(version.author, version.date)}
                   </div>
                 </div>
                 <button
@@ -418,7 +518,7 @@ export function VersionsTab() {
                     {proposal.summary}
                   </div>
                   <div style={{ color: "#8fa8c6", fontSize: "11px" }}>
-                    {proposal.author} • {new Date(proposal.created_at).toLocaleDateString()}
+                    {formatStamp(proposal.author, proposal.created_at)}
                   </div>
                 </div>
                 {proposal.state === "proposed" && (

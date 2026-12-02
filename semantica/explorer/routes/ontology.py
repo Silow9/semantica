@@ -578,6 +578,51 @@ def _get_versions(request: Request) -> Dict[str, List[VersionEntry]]:
     return request.app.state.ontology_versions
 
 
+def _stored_version_entries(request: Request, ontology_uri: str) -> List[VersionEntry]:
+    """Normalize in-memory publish records. Older state may store plain dicts."""
+    entries: List[VersionEntry] = []
+    for item in _get_versions(request).get(ontology_uri, []):
+        version_id = _version_field(item, "version_id")
+        if not version_id:
+            continue
+        if isinstance(item, VersionEntry):
+            entries.append(item)
+            continue
+        state = _version_field(item, "state", "published") or "published"
+        if state not in ("draft", "published"):
+            state = "published"
+        entries.append(VersionEntry(
+            version_id=version_id,
+            ontology_uri=_version_field(item, "ontology_uri", ontology_uri) or ontology_uri,
+            state=state,
+            author=_version_field(item, "author", "") or "",
+            date=_version_field(item, "date", "") or "",
+            diff_summary=_version_field(item, "diff_summary", {}) or {},
+        ))
+    return entries
+
+
+def _drafts_as_proposals(request: Request) -> List[ProposalResponse]:
+    """Surface staged editor drafts that have not been submitted as proposals yet."""
+    linked = {proposal.draft_id for proposal in _get_proposals(request).values()}
+    staged: List[ProposalResponse] = []
+    for draft in _get_drafts(request).values():
+        if draft.draft_id in linked:
+            continue
+        staged.append(ProposalResponse(
+            proposal_id=draft.draft_id,
+            draft_id=draft.draft_id,
+            ontology_uri=draft.ontology_uri,
+            summary=draft.summary or draft.draft_id,
+            author=draft.author,
+            state="draft",
+            impact_analysis=draft.diff.model_dump(),
+            created_at=draft.created_at,
+            updated_at=draft.updated_at,
+        ))
+    return staged
+
+
 def _alignment_key(source: str, predicate: str, target: str) -> str:
     return f"{source}::{predicate}::{target}"
 
@@ -1395,24 +1440,45 @@ def _parse_rdf_sync(content: bytes, fmt: str) -> tuple:
 # Registry endpoints (all specific paths before wildcard)
 # ---------------------------------------------------------------------------
 
+def _graph_nodes(request: Request, graph_id: str) -> List[Dict[str, Any]]:
+    """Nodes of one saved graph. Does not switch the active graph."""
+    library = getattr(request.app.state, "graph_library", None)
+    if library is None:
+        raise HTTPException(status_code=503, detail="Graph library is not ready.")
+    from ..graph_library import GraphLibraryError
+    try:
+        data = library.read_contents(graph_id)
+    except GraphLibraryError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    nodes = data.get("nodes") or []
+    return [node for node in nodes if isinstance(node, dict)]
+
+
 @router.get("/registry", response_model=List[OntologyEntry])
 async def list_registry(
     request: Request,
     q: Optional[str] = Query(None),
     status: Optional[str] = Query(None),
     format: Optional[str] = Query(None),
+    graph_id: Optional[str] = Query(None),
     session: GraphSession = Depends(get_session),
 ):
     registry = _get_registry(request)
 
-    # Discover ontology-type nodes from live graph not yet registered
-    all_nodes, _ = await asyncio.to_thread(session.get_nodes, skip=0, limit=999_999)
+    if graph_id:
+        all_nodes = await asyncio.to_thread(_graph_nodes, request, graph_id)
+    else:
+        # Discover ontology-type nodes from live graph not yet registered
+        all_nodes, _ = await asyncio.to_thread(session.get_nodes, skip=0, limit=999_999)
 
     # Count entity types per ontology URI via scheme_uri property
     class_counts: Dict[str, int] = {}
     concept_counts: Dict[str, int] = {}
     prop_counts: Dict[str, int] = {}
     implicit: Dict[str, Dict[str, Any]] = {}
+    # Ontology and scheme nodes count as present even when the registry already
+    # has them; otherwise a graph-scoped listing drops the registered ontology.
+    present: set[str] = set()
 
     for node in all_nodes:
         ntype = node.get("type", "")
@@ -1421,9 +1487,12 @@ async def list_registry(
         scheme_uri = node.get("properties", {}).get("scheme_uri") or node.get("properties", {}).get("uri")
 
         if etype == "ontology" or etype == "scheme":
-            if nid and nid not in registry:
-                implicit[nid] = node
+            if nid:
+                present.add(nid)
+                if nid not in registry:
+                    implicit[nid] = node
         elif scheme_uri:
+            present.add(scheme_uri)
             if etype == "class":
                 class_counts[scheme_uri] = class_counts.get(scheme_uri, 0) + 1
             elif etype == "concept":
@@ -1439,7 +1508,10 @@ async def list_registry(
         ql = q.lower()
         return any(ql in t.lower() for t in [name, uri, desc] if t)
 
+    referenced = present | set(class_counts) | set(concept_counts) | set(prop_counts)
     for entry in registry.values():
+        if graph_id and entry.uri not in referenced:
+            continue
         if status and entry.status != status:
             continue
         if format and entry.format.lower() != format.lower():
@@ -1468,7 +1540,7 @@ async def list_registry(
             class_count=class_counts.get(nid, 0),
             concept_count=concept_counts.get(nid, 0),
             property_count=prop_counts.get(nid, 0),
-            loaded_at=props.get("loaded_at", ""),
+            loaded_at=_node_modified_at(props),
             enabled=True,
         ))
 
@@ -3378,7 +3450,7 @@ async def list_proposals(
 ):
     """List proposals with optional filters."""
     proposals = _get_proposals(request)
-    result = list(proposals.values())
+    result = list(proposals.values()) + _drafts_as_proposals(request)
 
     if ontology_uri:
         result = [p for p in result if p.ontology_uri == ontology_uri]
@@ -3569,14 +3641,103 @@ async def add_comment(
 # Version endpoints
 # ---------------------------------------------------------------------------
 
+_MODIFIED_PROP_KEYS = (
+    "loaded_at",
+    "updated_at",
+    "modified",
+    "dcterms:modified",
+    "dcterms:created",
+    "dc:date",
+)
+
+
+def _node_modified_at(props: Dict[str, Any]) -> str:
+    for key in _MODIFIED_PROP_KEYS:
+        value = props.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _graph_updated_at(request: Request, graph_id: Optional[str]) -> str:
+    library = getattr(request.app.state, "graph_library", None)
+    if library is None:
+        return ""
+    try:
+        return library.updated_at(graph_id)
+    except Exception:
+        return ""
+
+
+async def _baseline_version(
+    request: Request,
+    session: GraphSession,
+    ontology_uri: str,
+    graph_id: Optional[str] = None,
+) -> Optional[VersionEntry]:
+    """The loaded registry record is the current version when nothing has been published."""
+    entries = await list_registry(
+        request=request,
+        q=None,
+        status=None,
+        format=None,
+        graph_id=graph_id,
+        session=session,
+    )
+    entry = next((item for item in entries if item.uri == ontology_uri), None)
+    if entry is None:
+        return None
+    version_id = (entry.version or "").strip() or "current"
+    return VersionEntry(
+        version_id=version_id,
+        ontology_uri=entry.uri,
+        state="draft" if entry.status == "draft" else "published",
+        author="",
+        date=entry.loaded_at or _graph_updated_at(request, graph_id),
+        diff_summary={
+            "name": entry.name,
+            "class_count": entry.class_count,
+            "property_count": entry.property_count,
+            "concept_count": entry.concept_count,
+            "source": "registry",
+        },
+    )
+
+
+async def _list_versions_for(
+    ontology_uri: str,
+    request: Request,
+    session: GraphSession,
+    graph_id: Optional[str] = None,
+) -> List[VersionEntry]:
+    stored = _stored_version_entries(request, ontology_uri)
+    seen = {_version_field(item, "version_id") for item in stored}
+    baseline = await _baseline_version(request, session, ontology_uri, graph_id)
+    if baseline is not None and baseline.version_id not in seen:
+        stored.append(baseline)
+    return stored
+
+
+@router.get("/versions", response_model=List[VersionEntry])
+async def list_versions_by_uri(
+    request: Request,
+    uri: str = Query(...),
+    graph_id: Optional[str] = Query(None),
+    session: GraphSession = Depends(get_session),
+):
+    """List version history. Query form keeps ontology IRIs out of the path."""
+    return await _list_versions_for(uri, request, session, graph_id)
+
+
 @router.get("/versions/{ontology_uri:path}", response_model=List[VersionEntry])
 async def list_versions(
     ontology_uri: str,
     request: Request,
+    graph_id: Optional[str] = Query(None),
+    session: GraphSession = Depends(get_session),
 ):
     """List version history for an ontology."""
-    versions = _get_versions(request)
-    return versions.get(ontology_uri, [])
+    return await _list_versions_for(ontology_uri, request, session, graph_id)
 
 
 @router.post("/versions/{ontology_uri:path}/compare", response_model=VersionCompareResponse)
@@ -3584,6 +3745,7 @@ async def compare_versions(
     ontology_uri: str,
     body: VersionCompareRequest,
     request: Request,
+    graph_id: Optional[str] = Query(None),
     session: GraphSession = Depends(get_session),
 ):
     """Compare two ontology versions using VersionManager.compare_versions()."""
@@ -3595,9 +3757,7 @@ async def compare_versions(
             store=session.graph.store if hasattr(session.graph, "store") else None
         )
         
-        # Get version data from app state
-        versions = _get_versions(request)
-        ontology_versions = versions.get(ontology_uri, [])
+        ontology_versions = await _list_versions_for(ontology_uri, request, session, graph_id)
         
         # Find version records. Older in-memory state may contain plain dicts, while
         # new publishes store VersionEntry models.

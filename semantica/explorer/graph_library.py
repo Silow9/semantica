@@ -103,6 +103,27 @@ class GraphLibrary:
             graphs = [self._public(entry) for entry in self._graphs]
             return {"active_id": self._active_id, "graphs": graphs}
 
+    def read_contents(self, graph_id: str) -> dict[str, Any]:
+        """Return one graph's saved document without activating it.
+
+        The active graph is read from the live session, after the library lock
+        is released, so a mutation callback that takes this lock cannot deadlock
+        against the graph lock held by ``to_dict``.
+        """
+        with self._lock:
+            self._require(graph_id)
+            if graph_id != self._active_id:
+                return self._read_graph(graph_id)
+        return self.session.graph.to_dict()
+
+    def updated_at(self, graph_id: Optional[str] = None) -> str:
+        """Last save time of one graph, or of the active graph when id is omitted."""
+        with self._lock:
+            entry = self._entry(graph_id or self._active_id)
+            if entry is None:
+                return ""
+            return str(entry.get("updated_at") or "")
+
     def active(self) -> Optional[dict[str, Any]]:
         with self._lock:
             entry = self._entry(self._active_id) if self._active_id else None
