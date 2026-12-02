@@ -1004,41 +1004,63 @@ def _data_graph_entities(nodes: List[Dict[str, Any]], ontology_uri: Optional[str
 
 
 def _ontology_dict_from_nodes(uri: str, name: str, nodes: List[Dict[str, Any]], edges: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Build the ontology dict SHACL generation keys on.
+
+    ``name`` is the URI local name, not the display label. Domain, range and
+    parent links are stored as class IRIs, while node shapes are indexed by
+    name, so a Chinese label never matches ``rdfs:domain`` and every property
+    constraint is dropped.
+    """
     classes = []
     properties = []
+    class_name_by_id: Dict[str, str] = {}
+    prepared = []
     for node in nodes:
         entity_type = _classify_node_type(node.get("type", ""))
-        label = _node_label(node) or node.get("id", "")
+        if entity_type not in {"class", "property"}:
+            continue
+        node_id = str(node.get("id", "")).strip()
+        local_name = _label_from_uri(node_id) if node_id else ""
+        label = _node_label(node) or local_name or node_id
+        term_name = local_name or label
+        prepared.append((entity_type, node, node_id, term_name, label))
+        if entity_type == "class" and node_id:
+            class_name_by_id[node_id] = term_name
+
+    def _linked(node_id: str, edge_type: str) -> List[str]:
+        values = []
+        for edge in edges:
+            if edge.get("source") != node_id or edge.get("type") != edge_type:
+                continue
+            target = str(edge.get("target", "")).strip()
+            if target:
+                values.append(class_name_by_id.get(target, target))
+        return values
+
+    for entity_type, node, node_id, term_name, label in prepared:
         item = {
-            "name": label,
-            "uri": node.get("id", ""),
+            "name": term_name,
+            "uri": node_id,
             "label": label,
             "description": _entity_description(node) or "",
         }
         if entity_type == "class":
+            parents = _linked(node_id, "rdfs:subClassOf")
+            if parents:
+                item["parent"] = parents[0]
             classes.append(item)
-        elif entity_type == "property":
-            domain = [
-                edge.get("target", "")
-                for edge in edges
-                if edge.get("source") == node.get("id") and edge.get("type") == "rdfs:domain"
-            ]
-            range_ = [
-                edge.get("target", "")
-                for edge in edges
-                if edge.get("source") == node.get("id") and edge.get("type") == "rdfs:range"
-            ]
-            item.update({
-                "type": "object" if "ObjectProperty" in node.get("type", "") else "datatype",
-                "domain": domain,
-                "range": range_,
-                "required": False,
-            })
-            properties.append(item)
+            continue
+        item.update({
+            "type": "object" if "ObjectProperty" in str(node.get("type", "")) else "datatype",
+            "domain": _linked(node_id, "rdfs:domain"),
+            "range": _linked(node_id, "rdfs:range"),
+            "required": False,
+        })
+        properties.append(item)
 
     return {
         "name": name,
-        "namespace": _ontology_namespace(uri),
+        "namespace": {"base_uri": _ontology_namespace(uri)},
         "classes": classes,
         "properties": properties,
     }
@@ -1097,7 +1119,16 @@ def _summarize_shapes(shacl_turtle: str, violations: Optional[List[ShaclViolatio
 
 
 async def _registry_entries(request: Request, session: GraphSession) -> List[OntologyEntry]:
-    return await list_registry(request=request, q=None, status=None, format=None, session=session)
+    # graph_id must be passed. Omitting it leaves FastAPI's Query(None) default,
+    # which is truthy and is then treated as a graph id.
+    return await list_registry(
+        request=request,
+        q=None,
+        status=None,
+        format=None,
+        graph_id=None,
+        session=session,
+    )
 
 
 def _detect_format(content: str) -> str:
@@ -1464,6 +1495,10 @@ async def list_registry(
     session: GraphSession = Depends(get_session),
 ):
     registry = _get_registry(request)
+    # Endpoint defaults are Query objects. A direct caller that forgets graph_id
+    # would otherwise send that object into the graph library.
+    if not isinstance(graph_id, str):
+        graph_id = None
 
     if graph_id:
         all_nodes = await asyncio.to_thread(_graph_nodes, request, graph_id)

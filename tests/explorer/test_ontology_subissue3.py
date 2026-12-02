@@ -526,14 +526,27 @@ def test_ontology_graph_hydrates_external_edge_targets_in_sorted_order(client):
 
 
 def test_shacl_generate_and_shapes(client):
+    graph = client.app.state.session.graph
+    graph.add_edge(
+        "http://example.org/onto-a#name",
+        "http://www.w3.org/2001/XMLSchema#string",
+        edge_type="rdfs:range",
+    )
     response = client.post(
         "/api/ontology/shacl/generate",
         json={"uri": "http://example.org/onto-a", "quality_tier": "strict"},
     )
     assert response.status_code == 200
     payload = response.json()
-    assert "sh:NodeShape" in payload["shacl_turtle"]
+    turtle = payload["shacl_turtle"]
+    assert "sh:NodeShape" in turtle
     assert payload["shape_count"] >= 1
+    # Domain edges carry class IRIs. Shapes must still attach the property
+    # and target the class IRI, not the display label.
+    assert "sh:path <http://example.org/onto-a#name>" in turtle
+    assert "sh:targetClass <http://example.org/onto-a#Person>" in turtle
+    assert "sh:datatype <http://www.w3.org/2001/XMLSchema#string>" in turtle
+    assert "sh:targetClass Person" not in turtle
 
     shapes = client.get("/api/ontology/shacl/shapes?uri=http%3A%2F%2Fexample.org%2Fonto-a")
     assert shapes.status_code == 200
