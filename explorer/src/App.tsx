@@ -506,9 +506,9 @@ const shellStyles = `
   }
 
   .app-rail {
-    width: 88px;
+    width: 124px;
     min-height: 0;
-    padding: 20px 14px;
+    padding: 20px 12px;
     display: flex;
     flex-direction: column;
     gap: 12px;
@@ -519,23 +519,36 @@ const shellStyles = `
   }
 
   .brand-pill {
+    position: relative;
     width: 100%;
-    min-height: 56px;
-    border-radius: 18px;
+    min-height: 48px;
+    border-radius: 14px;
     display: grid;
     place-items: center;
-    color: var(--text-main);
-    background: var(--ws-facet);
-    border: 1px solid rgba(232, 234, 237, 0.2);
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.16);
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.12em;
+    padding: 8px 6px;
+    cursor: pointer;
+    background: transparent;
+    border: 1px solid transparent;
+    transition: background 180ms ease, border-color 180ms ease, opacity 180ms ease;
   }
 
-  html[lang="zh-CN"] .brand-pill {
-    letter-spacing: 0.08em;
-    font-size: 13px;
+  .brand-pill:hover {
+    background: rgba(255, 255, 255, 0.045);
+    border-color: rgba(232, 234, 237, 0.12);
+  }
+
+  .brand-pill-text {
+    font-family: "Space Grotesk", "IBM Plex Sans", "Segoe UI", sans-serif;
+    font-size: 13.5px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.15;
+    white-space: nowrap;
+    color: transparent;
+    background: linear-gradient(115deg, #ffffff 0%, #d8f0ff 48%, #7fd0ff 82%, #72e0b4 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    filter: drop-shadow(0 0 8px rgba(127, 208, 255, 0.18));
   }
 
   .nav-button {
@@ -1592,7 +1605,14 @@ export default function App() {
       <style>{shellStyles}</style>
       <div className="app-shell">
         <aside className="app-rail">
-          <button className="brand-pill" title={t('nav.brandTitle')} onClick={() => switchWorkspace('welcome')} style={{ cursor: 'pointer', border: '1px solid rgba(127,208,255,0.18)' }}>{t('nav.home')}</button>
+          <button
+            type="button"
+            className="brand-pill"
+            title={t('nav.brandTitle')}
+            onClick={() => switchWorkspace('welcome')}
+          >
+            <span className="brand-pill-text">{t('nav.brandTitle')}</span>
+          </button>
           {navItems.map(({ id, labelKey, hintKey, icon: Icon }) => (
             <button
               key={id}
