@@ -36,6 +36,10 @@ FROM ${REUSE_DEPS_IMAGE} AS deps-seed
 
 FROM python:3.13-slim@sha256:8d9d0b8bcf6506481eae4907c18f5e3e7902e629f5f6d684f9e7c32e85e3ddf0 AS runtime
 
+# scripts/compose-up.sh and compose-up.exe prune untagged images carrying this label, so a
+# rebuild does not leave the previous Explorer image behind as <none>.
+LABEL com.semantica.image="explorer"
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     FALKORDB_HOST=falkordb \

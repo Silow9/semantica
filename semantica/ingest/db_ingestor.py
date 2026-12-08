@@ -94,7 +94,7 @@ def _validate_sql_identifier(name: str, kind: str) -> str:
     ``export_table_data`` interpolates *name* directly into the query text
     (SQLAlchemy has no bind-parameter syntax for identifiers), so anything
     outside a plain alphanumeric/underscore identifier is a potential
-    breakout of the surrounding ``"..."`` quoting.
+    breakout of the dialect's identifier quoting.
     """
     if not isinstance(name, str) or not _IDENTIFIER_RE.match(name):
         raise ValidationError(
@@ -103,6 +103,61 @@ def _validate_sql_identifier(name: str, kind: str) -> str:
             "underscores."
         )
     return name
+
+
+def _quote_table_ref(connection: Any, table_name: str, schema: Optional[str] = None) -> str:
+    """Quote a table reference with the connection's own identifier rules.
+
+    Ordinary names stay bare, so Oracle can fold ``test`` to ``TEST``. Names
+    that need quoting use the dialect's marks: MySQL and MariaDB backticks,
+    PostgreSQL and Oracle double quotes, SQL Server brackets.
+    """
+    quote = connection.dialect.identifier_preparer.quote
+    quoted = quote(table_name)
+    if schema:
+        quoted = f"{quote(schema)}.{quoted}"
+    return quoted
+
+
+def _limit_standard(query: str, limit: Optional[int], offset: Optional[int]) -> str:
+    parts = [query]
+    parts += [f"LIMIT {int(limit)}"] if limit else []
+    parts += [f"OFFSET {int(offset)}"] if offset else []
+    return " ".join(parts)
+
+
+def _limit_mssql(query: str, limit: Optional[int], offset: Optional[int]) -> str:
+    if not offset:
+        return query.replace("SELECT ", f"SELECT TOP {int(limit)} ", 1)
+    ordered = query if " order by " in query.lower() else f"{query} ORDER BY (SELECT NULL)"
+    fetch = int(limit) if limit else 2147483647
+    return f"{ordered} OFFSET {int(offset)} ROWS FETCH NEXT {fetch} ROWS ONLY"
+
+
+def _limit_oracle(query: str, limit: Optional[int], offset: Optional[int]) -> str:
+    parts = [query]
+    parts += [f"OFFSET {int(offset)} ROWS"] if offset else []
+    parts += [f"FETCH NEXT {int(limit)} ROWS ONLY"] if limit else []
+    return " ".join(parts)
+
+
+_ROW_LIMITS = {
+    "mysql": _limit_standard,
+    "mariadb": _limit_standard,
+    "postgresql": _limit_standard,
+    "sqlite": _limit_standard,
+    "mssql": _limit_mssql,
+    "sqlserver": _limit_mssql,
+    "oracle": _limit_oracle,
+}
+
+
+def _apply_row_limit(query: str, dialect_name: str, limit: Optional[int], offset: Optional[int]) -> str:
+    """Append a row limit in the dialect's own syntax."""
+    if not limit and not offset:
+        return query
+    name = (dialect_name or "").split("+", 1)[0]
+    return _ROW_LIMITS.get(name, _limit_standard)(query, limit, offset)
 
 
 def _validate_sql_fragment(fragment: str, kind: str) -> str:
@@ -401,7 +456,7 @@ class DataExporter:
             )
 
             # Build SQL query with optional clauses
-            table_ref = f'{f"{schema}." if schema else ""}"{table_name}"'
+            table_ref = _quote_table_ref(connection, table_name, schema)
             query = f"SELECT * FROM {table_ref}"
 
             if where:
@@ -410,11 +465,7 @@ class DataExporter:
             if order_by:
                 query += f" ORDER BY {order_by}"
 
-            if limit:
-                query += f" LIMIT {limit}"
-
-            if offset:
-                query += f" OFFSET {offset}"
+            query = _apply_row_limit(query, connection.dialect.name, limit, offset)
 
             # Execute query and process results
             with connection.connect() as conn:

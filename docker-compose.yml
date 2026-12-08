@@ -1,5 +1,7 @@
 services:
   explorer:
+    # Rebuild with scripts/compose-up.sh or scripts/compose-up.exe: it runs `up -d --build` and then
+    # removes the previous Explorer image instead of leaving it as <none>.
     build:
       context: .
       dockerfile: Dockerfile

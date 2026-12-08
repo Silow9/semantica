@@ -74,6 +74,31 @@ class TestDBIngestorQueryExecution(unittest.TestCase):
         )
         self.assertEqual(rows, [{"name": "beta"}])
 
+    def test_table_sql_follows_each_dialect(self):
+        """Reserved words, Oracle case folding, and LIMIT differ by database."""
+        from sqlalchemy.dialects.mssql import dialect as mssql_dialect
+        from sqlalchemy.dialects.mysql import dialect as mysql_dialect
+        from sqlalchemy.dialects.oracle import dialect as oracle_dialect
+
+        from semantica.ingest.db_ingestor import _apply_row_limit, _quote_table_ref
+
+        class _Engine:
+            def __init__(self, dialect):
+                self.dialect = dialect
+
+        self.assertEqual(_quote_table_ref(_Engine(mysql_dialect()), "order"), "`order`")
+        self.assertEqual(_quote_table_ref(_Engine(oracle_dialect()), "test"), "test")
+        self.assertEqual(_quote_table_ref(_Engine(mssql_dialect()), "order"), "[order]")
+
+        mysql = _apply_row_limit("SELECT * FROM `order`", "mysql", 200, None)
+        self.assertTrue(mysql.endswith("LIMIT 200"))
+        server = _apply_row_limit("SELECT * FROM [order]", "mssql", 200, None)
+        self.assertIn("SELECT TOP 200 ", server)
+        self.assertNotIn("LIMIT", server)
+        oracle = _apply_row_limit("SELECT * FROM test", "oracle", 200, None)
+        self.assertTrue(oracle.endswith("FETCH NEXT 200 ROWS ONLY"))
+        self.assertNotIn("LIMIT", oracle)
+
     def test_export_table_data_with_limit(self):
         """Exercises the main text() call; the COUNT(*) branch is skipped when limit is set."""
         result = DataExporter().export_table_data(self.engine, "widgets", limit=2)
