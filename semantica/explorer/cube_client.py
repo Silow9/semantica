@@ -62,31 +62,34 @@ def sign_token(secret: str, now: Optional[int] = None) -> str:
     return f"{header}.{payload}.{_b64url(signature)}"
 
 
-def validate_binding(binding: Any) -> dict[str, Any]:
-    """Return a normalized binding or raise ``ValueError``.
+def _view_header(view: Any, index: int, seen: set[str]) -> tuple[str, str]:
+    if not isinstance(view, dict):
+        raise ValueError(f"View {index + 1} must be an object.")
+    view_id = str(view.get("id") or "").strip()
+    if not _VIEW_ID.fullmatch(view_id):
+        raise ValueError(f"View {index + 1} needs an id of letters, digits, '_' or '-'.")
+    if view_id in seen:
+        raise ValueError(f"View id '{view_id}' is used twice.")
+    seen.add(view_id)
+    label = str(view.get("label") or "").strip() or view_id
+    return view_id, label
 
-    Views carry Cube JSON queries, never SQL: Cube compiles them against its
-    own data model, so a node can only reach members that model exposes.
-    """
-    if not isinstance(binding, dict):
-        raise ValueError("Binding must be an object with a 'views' list.")
+
+def _require_views(binding: dict[str, Any]) -> list[Any]:
     views = binding.get("views")
     if not isinstance(views, list) or not views:
         raise ValueError("Binding needs at least one view.")
     if len(views) > MAX_VIEWS:
         raise ValueError(f"Binding has more than {MAX_VIEWS} views.")
+    return views
 
+
+def _validate_cube_binding(binding: dict[str, Any]) -> dict[str, Any]:
+    """Views carry Cube JSON queries, never SQL."""
     normalized: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for index, view in enumerate(views):
-        if not isinstance(view, dict):
-            raise ValueError(f"View {index + 1} must be an object.")
-        view_id = str(view.get("id") or "").strip()
-        if not _VIEW_ID.fullmatch(view_id):
-            raise ValueError(f"View {index + 1} needs an id of letters, digits, '_' or '-'.")
-        if view_id in seen:
-            raise ValueError(f"View id '{view_id}' is used twice.")
-        seen.add(view_id)
+    for index, view in enumerate(_require_views(binding)):
+        view_id, label = _view_header(view, index, seen)
         query = view.get("query")
         if not isinstance(query, dict):
             raise ValueError(f"View '{view_id}' needs a Cube query object.")
@@ -95,9 +98,82 @@ def validate_binding(binding: Any) -> dict[str, Any]:
             raise ValueError(f"View '{view_id}' has unsupported query keys: {', '.join(unknown)}.")
         if not query.get("measures") and not query.get("dimensions"):
             raise ValueError(f"View '{view_id}' must select measures or dimensions.")
-        label = str(view.get("label") or "").strip() or view_id
         normalized.append({"id": view_id, "label": label, "query": query})
     return {"source": "cube", "views": normalized}
+
+
+_SQL_TYPES = frozenset({"postgresql", "mysql", "mariadb", "mssql", "oracle"})
+
+
+def _validate_sql_connection(connection: Any) -> dict[str, str]:
+    if not isinstance(connection, dict):
+        raise ValueError("SQL binding needs a connection.")
+    db_type = str(connection.get("db_type") or "").strip().lower()
+    if db_type not in _SQL_TYPES:
+        raise ValueError(f"Unsupported database type '{db_type}'.")
+    host = str(connection.get("host") or "").strip()
+    username = str(connection.get("username") or "").strip()
+    database = str(connection.get("database") or "").strip()
+    if not host or not username or not database:
+        raise ValueError("SQL connection needs host, username and database.")
+    port = str(connection.get("port") or "").strip()
+    if port and not port.isdigit():
+        raise ValueError("SQL port must be a number.")
+    return {
+        "db_type": db_type,
+        "host": host,
+        "port": port,
+        "username": username,
+        "password": str(connection.get("password") or ""),
+        "database": database,
+    }
+
+
+def _validate_sql_binding(binding: dict[str, Any]) -> dict[str, Any]:
+    """Views that name a table or a read-only query. Connection stays out of the graph file."""
+    from ..ingest.db_ingestor import ValidationError, _validate_sql_identifier
+    from .source_ingest import _READ_ONLY_SQL
+
+    normalized: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for index, view in enumerate(_require_views(binding)):
+        view_id, label = _view_header(view, index, seen)
+        table = str(view.get("table") or "").strip()
+        query = view.get("query")
+        if isinstance(query, dict):
+            raise ValueError(f"View '{view_id}' needs a SQL string, not a Cube query.")
+        query_text = str(query or "").strip()
+        if query_text and not _READ_ONLY_SQL.match(query_text):
+            raise ValueError(f"View '{view_id}' only allows a read-only query.")
+        if table:
+            try:
+                _validate_sql_identifier(table, "table")
+            except ValidationError as exc:
+                raise ValueError(str(exc)) from exc
+        if not query_text and not table:
+            raise ValueError(f"View '{view_id}' needs a table or a query.")
+        normalized.append({"id": view_id, "label": label, "table": table, "query": query_text})
+    result: dict[str, Any] = {"source": "sql", "views": normalized}
+    if binding.get("connection") is not None:
+        result["connection"] = _validate_sql_connection(binding.get("connection"))
+    return result
+
+
+_BINDING_VALIDATORS = {
+    "cube": _validate_cube_binding,
+    "sql": _validate_sql_binding,
+}
+
+
+def validate_binding(binding: Any) -> dict[str, Any]:
+    """Return a normalized binding or raise ``ValueError``."""
+    if not isinstance(binding, dict):
+        raise ValueError("Binding must be an object with a 'views' list.")
+    source = str(binding.get("source") or "cube")
+    validator = _BINDING_VALIDATORS.get(source)
+    if validator is None:
+        raise ValueError(f"Unsupported binding source '{source}'.")
+    return validator(binding)
 
 
 def bounded_query(query: dict[str, Any]) -> dict[str, Any]:

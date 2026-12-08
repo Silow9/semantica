@@ -2,7 +2,7 @@ import { useCallback, useRef, useState, type CSSProperties, type ReactNode } fro
 import { useQueryClient } from "@tanstack/react-query";
 import { useI18n } from "../i18n";
 import type { MessageKey } from "../i18n/messages";
-import { BrainCircuit, Play, RotateCcw, CheckCircle2, AlertCircle, Zap, GitBranch, Info, ListTree, Workflow, History, Pencil, Plus, Trash2 } from "lucide-react";
+import { BrainCircuit, Play, RotateCcw, CheckCircle2, AlertCircle, Zap, GitBranch, Info, ListTree, Workflow, History, Pencil, Plus, Trash2, Database } from "lucide-react";
 import { DecisionChainHandoff } from "./DecisionChainHandoff";
 
 const TEMPLATES: { labelKey: MessageKey; textKey: MessageKey }[] = [
@@ -23,6 +23,28 @@ type ReasoningTurn = {
   inferredFacts?: string[];
 };
 
+type ReasoningNodeDataColumn = {
+  key: string;
+  title: string;
+  type?: string;
+};
+
+type ReasoningNodeDataItem = {
+  node_id: string;
+  node_label?: string;
+  source?: string;
+  view_id?: string;
+  view_label?: string;
+  columns: ReasoningNodeDataColumn[];
+  rows: Record<string, unknown>[];
+  row_count: number;
+  limit: number;
+  truncated?: boolean;
+  prompt_row_count?: number;
+  prompt_truncated?: boolean;
+  error?: string;
+};
+
 type ReasoningResult = {
   facts?: string[];
   rules?: string[];
@@ -38,6 +60,7 @@ type ReasoningResult = {
   ontology_inferred?: string[];
   model_inferred?: string[];
   rejected_facts?: string[];
+  node_data?: ReasoningNodeDataItem[];
 };
 
 const HISTORY_KEY = "semantica.reasoning.history";
@@ -148,6 +171,135 @@ function ToggleRow({ checked, onChange, title, help }: { checked: boolean; onCha
   );
 }
 
+const DATA_SOURCE_LABELS: Record<string, MessageKey> = {
+  sql: "reason.nodeDataSource.sql",
+  cube: "reason.nodeDataSource.cube",
+};
+
+function formatDataCell(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  return typeof value === "object" ? JSON.stringify(value) : String(value);
+}
+
+const dataTableWrapStyle: CSSProperties = {
+  maxHeight: 240,
+  overflow: "auto",
+  border: "1px solid var(--ws-border)",
+  borderRadius: "var(--ws-radius-sm)",
+};
+
+const dataTableStyle: CSSProperties = {
+  width: "100%",
+  borderCollapse: "collapse",
+  fontSize: 12,
+};
+
+const dataHeadCellStyle: CSSProperties = {
+  position: "sticky",
+  top: 0,
+  background: "var(--ws-facet)",
+  color: "var(--ws-text-dim)",
+  textAlign: "left",
+  fontWeight: 700,
+  padding: "6px 10px",
+  whiteSpace: "nowrap",
+  borderBottom: "1px solid var(--ws-border)",
+};
+
+const dataCellStyle: CSSProperties = {
+  color: "var(--ws-text)",
+  padding: "6px 10px",
+  whiteSpace: "nowrap",
+  borderBottom: "1px solid var(--ws-border)",
+  fontFamily: "'JetBrains Mono','Fira Code',monospace",
+  fontSize: 11,
+};
+
+function NodeDataResults({ items, live }: { items: ReasoningNodeDataItem[]; live?: boolean }) {
+  const { t } = useI18n();
+  if (items.length === 0) return null;
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <div className="ws-eyebrow" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <Database size={11} />
+          {t("reason.nodeData")}
+        </div>
+        <span className="ws-pill ws-pill--mono">{t("reason.nodeDataCount", { count: items.length })}</span>
+        {live ? <span className="ws-pill ws-pill--accent">{t("reason.nodeDataLive")}</span> : null}
+      </div>
+      {items.map((item, idx) => {
+        const sourceKey = DATA_SOURCE_LABELS[item.source ?? "sql"];
+        const caption = item.view_label && item.view_label !== item.node_label ? item.view_label : "";
+        return (
+          <details
+            key={`${item.node_id}-${item.view_id ?? idx}`}
+            open
+            style={{ borderRadius: "var(--ws-radius-sm)", background: "var(--ws-surface)", border: "1px solid var(--ws-border)", padding: "10px 12px" }}
+          >
+            <summary style={{ cursor: "pointer", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", listStyle: "none" }}>
+              <span style={{ fontSize: 13, fontWeight: 700, color: "var(--ws-text)" }}>
+                {item.node_label || item.node_id}
+              </span>
+              {caption ? (
+                <span style={{ fontSize: 12, color: "var(--ws-text-muted)" }}>{caption}</span>
+              ) : null}
+              <span className="ws-pill ws-pill--mono">
+                {sourceKey ? t(sourceKey) : (item.source || "SQL")}
+              </span>
+              {!item.error ? (
+                <span className="ws-pill ws-pill--mono">
+                  {t("reason.nodeDataRows", { count: item.row_count })}
+                </span>
+              ) : null}
+              {!item.error && item.truncated ? (
+                <span className="ws-pill ws-pill--mono">
+                  {t("reason.nodeDataMore", { limit: item.limit })}
+                </span>
+              ) : null}
+              {!item.error && item.prompt_truncated ? (
+                <span className="ws-pill ws-pill--accent">
+                  {t("reason.nodeDataTruncated", { promptCount: item.prompt_row_count ?? 0 })}
+                </span>
+              ) : null}
+            </summary>
+            <div style={{ marginTop: 10 }}>
+              {item.error ? (
+                <div style={{ color: "#fca5a5", fontSize: 12, lineHeight: 1.5, wordBreak: "break-word" }}>
+                  {t("reason.nodeDataFailed", { error: item.error })}
+                </div>
+              ) : item.rows.length === 0 ? (
+                <div style={{ color: "var(--ws-text-dim)", fontSize: 12 }}>{t("reason.nodeDataEmpty")}</div>
+              ) : (
+                <div style={dataTableWrapStyle}>
+                  <table style={dataTableStyle}>
+                    <thead>
+                      <tr>
+                        {item.columns.map((column) => (
+                          <th key={column.key} style={dataHeadCellStyle} title={column.key}>{column.title}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {item.rows.map((row, rowIndex) => (
+                        <tr key={rowIndex}>
+                          {item.columns.map((column) => (
+                            <td key={column.key} style={dataCellStyle}>{formatDataCell(row[column.key])}</td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </details>
+        );
+      })}
+    </div>
+  );
+}
+
 function StatementList({ title, icon, items, accent }: { title: string; icon: ReactNode; items: string[]; accent?: boolean }) {
   if (items.length === 0) return null;
   return (
@@ -176,6 +328,7 @@ export function ReasoningWorkspace() {
   const [useOntology, setUseOntology] = useState(true);
   const [turns, setTurns] = useState<ReasoningTurn[]>([]);
   const [result, setResult] = useState<ReasoningResult | null>(null);
+  const [liveNodeData, setLiveNodeData] = useState<ReasoningNodeDataItem[]>([]);
   const [isRunning, setIsRunning] = useState(false);
   const [error, setError] = useState("");
   const [handoff, setHandoff] = useState<"off" | "play" | "done">("off");
@@ -261,9 +414,10 @@ export function ReasoningWorkspace() {
     setIsRunning(true);
     setError("");
     setResult(null);
+    setLiveNodeData([]);
     setHandoff(reduceMotion ? "off" : "play");
     try {
-      const response = await fetch("/api/reason/natural", {
+      const response = await fetch("/api/reason/natural/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -281,11 +435,71 @@ export function ReasoningWorkspace() {
           })),
         }),
       });
-      const data = await response.json();
       if (token !== runToken.current) return;
-      if (response.status === 503) throw new Error(t("reason.llmMissing"));
-      if (response.status === 502) throw new Error(t("reason.llmFailed", { detail: data.detail ?? "" }));
-      if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Status ${response.status}`);
+      if (!response.ok) {
+        const errBody = await response.json().catch(() => ({})) as { detail?: unknown };
+        if (response.status === 503) throw new Error(t("reason.llmMissing"));
+        if (response.status === 502) throw new Error(t("reason.llmFailed", { detail: String(errBody.detail ?? "") }));
+        throw new Error(typeof errBody.detail === "string" ? errBody.detail : `Status ${response.status}`);
+      }
+
+      let data: ReasoningResult | null = null;
+      let streamError: Error | null = null;
+
+      const handleEvent = (raw: string) => {
+        const trimmed = raw.trim();
+        if (!trimmed) return;
+        const event = JSON.parse(trimmed) as {
+          type?: string;
+          node_data?: ReasoningNodeDataItem[];
+          result?: ReasoningResult;
+          status?: number;
+          detail?: unknown;
+        };
+        const handlers: Record<string, () => void> = {
+          node_data: () => {
+            if (Array.isArray(event.node_data)) setLiveNodeData(event.node_data);
+          },
+          result: () => {
+            if (event.result) data = event.result;
+          },
+          error: () => {
+            const detail = typeof event.detail === "string" ? event.detail : String(event.detail ?? "");
+            if (event.status === 503) streamError = new Error(t("reason.llmMissing"));
+            else if (event.status === 502) streamError = new Error(t("reason.llmFailed", { detail }));
+            else streamError = new Error(detail || `Status ${event.status ?? 500}`);
+          },
+        };
+        handlers[event.type ?? ""]?.();
+      };
+
+      if (response.body) {
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (token !== runToken.current) {
+            void reader.cancel();
+            return;
+          }
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() ?? "";
+          for (const line of lines) handleEvent(line);
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) handleEvent(buffer);
+      } else {
+        const textBody = await response.text();
+        for (const line of textBody.split("\n")) handleEvent(line);
+      }
+
+      if (token !== runToken.current) return;
+      if (streamError) throw streamError;
+      if (!data) throw new Error("Reasoning finished without a result.");
+      const finalData: ReasoningResult = data;
       const entry: ReasoningHistoryEntry = {
         id: requestId,
         createdAt: new Date().toISOString(),
@@ -294,7 +508,7 @@ export function ReasoningWorkspace() {
         useGraphFacts: requestGraph,
         useOntology: requestOntology,
         turns: requestTurns,
-        result: data,
+        result: finalData,
       };
       setHistory((current) => {
         const previous = current.find((item) => item.id === entry.id);
@@ -307,7 +521,7 @@ export function ReasoningWorkspace() {
               useGraphFacts: entry.useGraphFacts,
               useOntology: entry.useOntology,
               turns: requestTurns,
-              result: data,
+              result: finalData,
               ...(titled && !previous.nameLocked ? { name: titled } : {}),
             }
           : { ...entry, ...(titled ? { name: titled } : {}) };
@@ -315,9 +529,10 @@ export function ReasoningWorkspace() {
         return writeEntries(next);
       });
       if (textRef.current.trim() === entry.text) setActiveHistoryId(entry.id);
-      setResult(data);
+      setResult(finalData);
+      setLiveNodeData(finalData.node_data ?? []);
       if (reduceMotion) setHandoff("done");
-      if (data.mutated) queryClient.invalidateQueries({ queryKey: ["graph", "full-load"] });
+      if (finalData.mutated) queryClient.invalidateQueries({ queryKey: ["graph", "full-load"] });
     } catch (e) {
       if (token !== runToken.current) return;
       setHandoff("off");
@@ -359,6 +574,7 @@ export function ReasoningWorkspace() {
     setText("");
     setTurns([]);
     setResult(null);
+    setLiveNodeData([]);
     setError("");
     setIsRunning(false);
     setHandoff("off");
@@ -372,6 +588,7 @@ export function ReasoningWorkspace() {
     runToken.current += 1;
     setRunId(runToken.current);
     setResult(null);
+    setLiveNodeData([]);
     setError("");
     setIsRunning(false);
     setHandoff("off");
@@ -396,6 +613,7 @@ export function ReasoningWorkspace() {
     setUseOntology(entry.useOntology ?? false);
     setTurns(entry.turns ?? []);
     setResult(entry.result ?? null);
+    setLiveNodeData(entry.result?.node_data ?? []);
     setError("");
     setIsRunning(false);
     setHandoff(entry.result ? "done" : "off");
@@ -443,6 +661,7 @@ export function ReasoningWorkspace() {
   const ontologyInferred = result?.ontology_inferred ?? [];
   const rejected = result?.rejected_facts ?? [];
   const options = result?.options ?? [];
+  const queriedNodeData = result?.node_data ?? liveNodeData;
 
   return (
     <div className="ws-page" style={{ flexDirection: "row" }}>
@@ -656,7 +875,14 @@ export function ReasoningWorkspace() {
         </div>
 
         {handoff === "play" ? (
-          <DecisionChainHandoff key={runId} runId={runId} source={result} onLanded={finishHandoff} />
+          <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
+            <DecisionChainHandoff key={runId} runId={runId} source={result} onLanded={finishHandoff} />
+            {liveNodeData.length > 0 ? (
+              <div className="ws-scroll" style={{ flexShrink: 0, maxHeight: "46%", borderTop: "1px solid var(--ws-border)", padding: "14px 24px 20px" }}>
+                <NodeDataResults items={liveNodeData} live={isRunning} />
+              </div>
+            ) : null}
+          </div>
         ) : (
         <div className="ws-scroll ws-padded" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           {error && (
@@ -667,10 +893,17 @@ export function ReasoningWorkspace() {
           )}
 
           {isRunning && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {[1,2,3,4].map((i) => <div key={i} className="ws-skeleton" style={{ height: 52 }} />)}
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <NodeDataResults items={liveNodeData} live />
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {[1,2,3,4].map((i) => <div key={i} className="ws-skeleton" style={{ height: 52 }} />)}
+              </div>
             </div>
           )}
+
+          {!isRunning && error && liveNodeData.length > 0 ? (
+            <NodeDataResults items={liveNodeData} />
+          ) : null}
 
           {result && handoff === "done" && (
             <div className="ws-animate-in" style={{ display: "flex", flexDirection: "column", gap: 20 }}>
@@ -686,6 +919,7 @@ export function ReasoningWorkspace() {
                   ) : null}
                 </div>
               ) : null}
+              <NodeDataResults items={queriedNodeData} />
               {options.length > 0 ? (
                 <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                   <div className="ws-eyebrow">{t("reason.options")}</div>

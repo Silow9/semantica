@@ -351,6 +351,28 @@ class NaturalReasoningRequest(BaseModel):
     chosen_assumption: str = ""
 
 
+class ReasoningNodeDataColumn(BaseModel):
+    key: str
+    title: str
+    type: str = "string"
+
+
+class ReasoningNodeDataItem(BaseModel):
+    node_id: str
+    node_label: str = ""
+    source: str = "sql"
+    view_id: str = ""
+    view_label: str = ""
+    columns: List[ReasoningNodeDataColumn] = Field(default_factory=list)
+    rows: List[Dict[str, Any]] = Field(default_factory=list)
+    row_count: int = 0
+    limit: int = 20
+    truncated: bool = False
+    prompt_row_count: int = 0
+    prompt_truncated: bool = False
+    error: str = ""
+
+
 class NaturalReasoningResponse(ReasoningResponse):
     facts: List[str] = Field(default_factory=list)
     rules: List[str] = Field(default_factory=list)
@@ -362,6 +384,7 @@ class NaturalReasoningResponse(ReasoningResponse):
     ontology_inferred: List[str] = Field(default_factory=list)
     model_inferred: List[str] = Field(default_factory=list)
     rejected_facts: List[str] = Field(default_factory=list)
+    node_data: List[ReasoningNodeDataItem] = Field(default_factory=list)
 
 
 class ExportRequest(BaseModel):

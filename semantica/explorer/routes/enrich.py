@@ -3,17 +3,20 @@ Enrichment and reasoning routes.
 """
 
 import asyncio
+import json
 import logging
 import re
 from typing import Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 
 from ..dependencies import get_session
 from ..model_settings import ModelSettingsStore
 from ..natural_reasoning import format_earlier_rounds, generate_facts_and_rules, summarize_session_title
 from ..ontology_reasoning import OntologyContext, build_ontology_context, canonical_fact, split_inference
+from ..reasoning_node_data import format_node_data_for_prompt, query_reasoning_node_data
 from ..schemas import (
     DedupRequest,
     DedupResponse,
@@ -546,23 +549,35 @@ def _saved_alignments(request: Request) -> list:
     return list(_get_alignment_store(request).values())
 
 
-@router.post("/api/reason/natural", response_model=NaturalReasoningResponse)
-async def run_natural_reasoning(
+def _reasoning_query_text(body: NaturalReasoningRequest) -> str:
+    parts = [body.text]
+    if body.chosen_option:
+        parts.append(body.chosen_option)
+    if body.turns:
+        last_question = body.turns[-1].question
+        if last_question:
+            parts.append(last_question)
+    return " ".join(parts)
+
+
+async def _prepare_natural_reasoning(
     body: NaturalReasoningRequest,
     request: Request,
-    session: GraphSession = Depends(get_session),
-    models: ModelSettingsStore = Depends(get_model_settings),
+    session: GraphSession,
 ):
-    if not models.is_configured("llm"):
-        raise HTTPException(status_code=503, detail="LLM endpoint is not configured.")
-
+    query_text = _reasoning_query_text(body)
     graph_facts, node_notes = (
-        await asyncio.to_thread(_graph_context, session, body.text) if body.use_graph_facts else ([], [])
+        await asyncio.to_thread(_graph_context, session, query_text) if body.use_graph_facts else ([], [])
     )
+    node_data_items = (
+        await query_reasoning_node_data(request, session, query_text) if body.use_graph_facts else []
+    )
+    node_data_prompt = format_node_data_for_prompt(node_data_items) if node_data_items else ""
+
     ontology = OntologyContext()
     if body.use_ontology:
         alignments = _saved_alignments(request)
-        ontology = await asyncio.to_thread(build_ontology_context, session, body.text, alignments)
+        ontology = await asyncio.to_thread(build_ontology_context, session, query_text, alignments)
     turns = [
         {
             "question": turn.question,
@@ -576,6 +591,16 @@ async def run_natural_reasoning(
         turns[-1]["chosen_option"] = body.chosen_option
     assumption = canonical_fact(body.chosen_assumption) or ""
     earlier = format_earlier_rounds(turns, assumption)
+    return graph_facts, node_notes, node_data_items, node_data_prompt, ontology, assumption, earlier
+
+
+async def _complete_natural_reasoning(
+    body: NaturalReasoningRequest,
+    session: GraphSession,
+    models: ModelSettingsStore,
+    prepared,
+) -> NaturalReasoningResponse:
+    graph_facts, node_notes, node_data_items, node_data_prompt, ontology, assumption, earlier = prepared
     try:
         facts, rules, answer, reason, options = await asyncio.to_thread(
             generate_facts_and_rules,
@@ -585,6 +610,7 @@ async def run_natural_reasoning(
             node_notes,
             ontology.prompt,
             earlier,
+            node_data_prompt,
         )
     except Exception as exc:
         logger.warning("Natural-language reasoning failed: %s", exc)
@@ -619,6 +645,50 @@ async def run_natural_reasoning(
         ontology_inferred=[fact for fact in split.ontology_inferred if fact not in blocked],
         model_inferred=[fact for fact in split.model_inferred if fact not in blocked],
         rejected_facts=split.rejected,
+        node_data=node_data_items,
+    )
+
+
+@router.post("/api/reason/natural", response_model=NaturalReasoningResponse)
+async def run_natural_reasoning(
+    body: NaturalReasoningRequest,
+    request: Request,
+    session: GraphSession = Depends(get_session),
+    models: ModelSettingsStore = Depends(get_model_settings),
+):
+    if not models.is_configured("llm"):
+        raise HTTPException(status_code=503, detail="LLM endpoint is not configured.")
+    prepared = await _prepare_natural_reasoning(body, request, session)
+    return await _complete_natural_reasoning(body, session, models, prepared)
+
+
+@router.post("/api/reason/natural/stream")
+async def stream_natural_reasoning(
+    body: NaturalReasoningRequest,
+    request: Request,
+    session: GraphSession = Depends(get_session),
+    models: ModelSettingsStore = Depends(get_model_settings),
+):
+    if not models.is_configured("llm"):
+        raise HTTPException(status_code=503, detail="LLM endpoint is not configured.")
+
+    async def events():
+        try:
+            prepared = await _prepare_natural_reasoning(body, request, session)
+            node_data_items = prepared[2]
+            yield json.dumps({"type": "node_data", "node_data": node_data_items}, ensure_ascii=False) + "\n"
+            result = await _complete_natural_reasoning(body, session, models, prepared)
+            yield json.dumps({"type": "result", "result": result.model_dump()}, ensure_ascii=False) + "\n"
+        except HTTPException as exc:
+            yield json.dumps({"type": "error", "status": exc.status_code, "detail": exc.detail}, ensure_ascii=False) + "\n"
+        except Exception as exc:
+            logger.warning("Streaming natural-language reasoning failed: %s", exc)
+            yield json.dumps({"type": "error", "status": 502, "detail": str(exc)[:400]}, ensure_ascii=False) + "\n"
+
+    return StreamingResponse(
+        events(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
 

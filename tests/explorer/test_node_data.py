@@ -187,3 +187,56 @@ def test_query_errors_map_to_stable_codes():
         assert response.status_code == status_code
         assert response.json()["detail"]["code"] == code
         assert unknown_view.json()["detail"]["code"] == "view_not_found"
+
+
+SQL_BINDING = {
+    "source": "sql",
+    "connection": {
+        "db_type": "mysql",
+        "host": "db.internal",
+        "port": "3306",
+        "username": "reader",
+        "password": "secret",
+        "database": "plant",
+    },
+    "views": [{"id": "orders", "label": "订单", "table": "orders", "query": ""}],
+}
+
+
+def test_sql_binding_rejects_writes():
+    binding = {**SQL_BINDING, "views": [{"id": "orders", "label": "订单", "table": "", "query": "DELETE FROM orders"}]}
+    with pytest.raises(ValueError):
+        validate_binding(binding)
+
+
+def test_sql_view_uses_the_saved_connection(monkeypatch, tmp_path):
+    monkeypatch.setenv("SEMANTICA_DATA_DIR", str(tmp_path))
+    seen = {}
+
+    def fake_export(self, connection, table, limit=None, schema=None):
+        seen["connection"] = connection
+        seen["table"] = table
+        seen["limit"] = limit
+        return type("Table", (), {"rows": [{"id": 1, "name": "a"}]})()
+
+    monkeypatch.setattr("semantica.ingest.db_ingestor.DBIngestor.export_table", fake_export)
+    client = _client()
+    try:
+        saved = client.put("/api/node-data/binding", json={"node_id": "注塑机-01", "binding": SQL_BINDING})
+        assert saved.status_code == 200
+        assert saved.json()["binding"]["source"] == "sql"
+        assert saved.json()["binding"]["connection"]["password"] == "secret"
+        stored = client.app.state.session.get_node("注塑机-01")["properties"]["data_binding"]
+        assert "connection" not in stored
+        assert "secret" not in json.dumps(stored)
+        blank = {**SQL_BINDING, "connection": {**SQL_BINDING["connection"], "password": ""}}
+        kept = client.put("/api/node-data/binding", json={"node_id": "注塑机-01", "binding": blank})
+        assert kept.json()["binding"]["connection"]["password"] == "secret"
+        response = client.post("/api/node-data/query", json={"node_id": "注塑机-01", "view_id": "orders"})
+    finally:
+        client.__exit__(None, None, None)
+    assert response.status_code == 200
+    assert response.json()["rows"] == [{"id": 1, "name": "a"}]
+    assert response.json()["columns"][0]["key"] == "id"
+    assert seen["table"] == "orders"
+    assert seen["connection"] == "mysql+pymysql://reader:secret@db.internal:3306/plant"

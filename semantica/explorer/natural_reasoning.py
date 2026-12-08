@@ -31,8 +31,9 @@ Rule syntax:
 - Prefer binary conclusions predicate(?a, ?b), because binary conclusions become edges in the knowledge graph.
 
 Content rules:
-- Extract only facts the user stated, that the existing graph facts provide, or that a node detail states. Do not invent facts.
+- Extract only facts the user stated, that the existing graph facts provide, that a node detail states, or that "Queried node data" shows. Do not invent facts.
 - Lines under "Node details" name the entities in the graph facts and may include quantities. Turn one into a fact only when the question needs it; do not copy a detail line as a fact.
+- Lines under "Queried node data" are live query results from node-bound databases or Cube views. Treat them as authoritative facts for the referenced nodes, summarize or compute values from them when the question needs them, and note if a table was truncated to fit context limits.
 - Write rules that capture the inference the user is asking for. If the user only states facts and asks a question, write the rule that would answer it.
 - Reuse the same predicate name for the same relation in facts and rules so the rules can match.
 - If the request contains nothing to reason about, return {"facts": [], "rules": []}.
@@ -56,22 +57,68 @@ class NaturalReasoningError(RuntimeError):
     """The LLM reply could not be turned into facts and rules."""
 
 
+_MAX_PROMPT_CHARS = 24000
+
+
+def _clip_lines(header: str, lines: list[str], budget: int) -> str:
+    if not lines or budget <= len(header) + 16:
+        return ""
+    kept: list[str] = []
+    used = len(header)
+    for line in lines:
+        if used + 1 + len(line) > budget:
+            break
+        kept.append(line)
+        used += 1 + len(line)
+    if not kept:
+        return ""
+    omitted = len(lines) - len(kept)
+    suffix = f"\n... ({omitted} more omitted for context limit)" if omitted else ""
+    return f"{header}\n" + "\n".join(kept) + suffix
+
+
 def build_prompt(
     text: str,
     graph_facts: list[str],
     node_notes: list[str] | None = None,
     ontology_notes: str | None = None,
     earlier_rounds: str | None = None,
+    node_data_notes: str | None = None,
+    max_chars: int = _MAX_PROMPT_CHARS,
 ) -> str:
-    parts = [f"User request:\n{text.strip()}"]
+    question_block = f"User request:\n{text.strip()}"
+    parts = [question_block]
+    fixed_len = len(question_block)
+
     if earlier_rounds:
-        parts.append(earlier_rounds)
+        clipped_earlier = earlier_rounds[:4000]
+        parts.append(clipped_earlier)
+        fixed_len += 2 + len(clipped_earlier)
+
+    data_block = node_data_notes[:4000] if node_data_notes else ""
+    ontology_block = ontology_notes[:6000] if ontology_notes else ""
+    if data_block:
+        fixed_len += 2 + len(data_block)
+    if ontology_block:
+        fixed_len += 2 + len(ontology_block)
+
+    remaining = max(0, max_chars - fixed_len)
+    facts_budget = int(remaining * 0.65) if node_notes else remaining
+    notes_budget = max(0, remaining - facts_budget)
+
     if graph_facts:
-        parts.append("Existing graph facts you may use:\n" + "\n".join(graph_facts))
+        block = _clip_lines("Existing graph facts you may use:", graph_facts, facts_budget)
+        if block:
+            parts.append(block)
+            notes_budget += max(0, facts_budget - len(block))
     if node_notes:
-        parts.append("Node details for those facts:\n" + "\n".join(node_notes))
-    if ontology_notes:
-        parts.append(ontology_notes)
+        block = _clip_lines("Node details for those facts:", node_notes, notes_budget)
+        if block:
+            parts.append(block)
+    if data_block:
+        parts.append(data_block)
+    if ontology_block:
+        parts.append(ontology_block)
     return "\n\n".join(parts)
 
 
@@ -188,8 +235,9 @@ def generate_facts_and_rules(
     node_notes: list[str] | None = None,
     ontology_notes: str | None = None,
     earlier_rounds: str | None = None,
+    node_data_notes: str | None = None,
 ) -> tuple[list[str], list[str], str, str, list[dict[str, str]]]:
-    prompt = build_prompt(text, graph_facts or [], node_notes, ontology_notes, earlier_rounds)
+    prompt = build_prompt(text, graph_facts or [], node_notes, ontology_notes, earlier_rounds, node_data_notes)
     last_error: Exception | None = None
     for extra in _JSON_EXTRAS:
         try:
