@@ -9,6 +9,7 @@ import tempfile
 from html import escape
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import quote, quote_plus
 
 MAX_PAGES = 50
 MAX_ROWS = 1000
@@ -142,10 +143,43 @@ def _api(params: dict[str, Any]) -> dict[str, Any]:
     return {"name": url, "parser": "RESTIngestor", "format": "api", "items": items}
 
 
+_SQL_DIALECTS = {
+    "postgresql": ("postgresql", "5432"),
+    "mysql": ("mysql+pymysql", "3306"),
+    "mariadb": ("mysql+pymysql", "3306"),
+    "mssql": ("mssql+pyodbc", "1433"),
+    "oracle": ("oracle+oracledb", "1521"),
+}
+
+
+def sql_connection(params: dict[str, Any]) -> str:
+    explicit = str(params.get("connection") or "").strip()
+    if explicit:
+        return explicit
+    db_type = str(params.get("db_type") or "").strip().lower()
+    spec = _SQL_DIALECTS.get(db_type)
+    if spec is None:
+        raise SourceIngestError(422, f"Unsupported database type '{db_type}'.")
+    scheme, default_port = spec
+    host = _required(params, "host")
+    if any(char in host for char in " /@?#"):
+        raise SourceIngestError(422, "'host' is invalid.")
+    port = str(params.get("port") or default_port).strip()
+    if not port.isdigit():
+        raise SourceIngestError(422, "'port' must be a number.")
+    username = quote(_required(params, "username"), safe="")
+    password = quote(str(params.get("password") or ""), safe="")
+    database = quote(_required(params, "database"), safe="")
+    url = f"{scheme}://{username}:{password}@{host}:{port}/{database}"
+    if db_type == "mssql":
+        url += "?driver=" + quote_plus("ODBC Driver 18 for SQL Server")
+    return url
+
+
 def _sql(params: dict[str, Any]) -> dict[str, Any]:
     from ..ingest.db_ingestor import DBIngestor
 
-    connection = _required(params, "connection")
+    connection = sql_connection(params)
     table = str(params.get("table") or "").strip()
     query = str(params.get("query") or "").strip()
     limit = _bounded(params, "limit", 200, MAX_ROWS)

@@ -186,6 +186,60 @@ test("library page fetches other sources into the open library", async () => {
   });
 });
 
+test("sql source picks a database type and fills its default port", async () => {
+  const fetchMock = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    const body = typeof init?.body === "string" ? init.body : undefined;
+    calls.push({ method, url, body });
+    if (url.includes("/api/documents/source-kinds")) return json({ kinds: [{ id: "sql", missing: [] }] });
+    if (url.includes("/api/documents/ingest-source")) return json({ document: { id: "b".repeat(32) } });
+    if (url.includes("/api/document-libraries")) return json(libraries);
+    if (url.includes("/api/documents/build-options")) {
+      return json({ methods: [{ id: "pattern", available: true }], default: "pattern" });
+    }
+    if (url.includes("/api/documents/build-status")) {
+      return json({ active: false, document_id: null, steps: [] });
+    }
+    if (url.includes("/api/documents")) return json({ documents: [] });
+    return json({ detail: "missing" }, 404);
+  };
+  window.fetch = fetchMock;
+  globalThis.fetch = fetchMock;
+
+  const view = render(<DocumentsWorkspace />);
+  fireEvent.click(await view.findByText("合同库"));
+  fireEvent.click(await view.findByRole("button", { name: "SQL 数据库" }));
+  assert.equal((view.getByLabelText("数据库类型") as HTMLSelectElement).value, "postgresql");
+  assert.equal((view.getByLabelText("端口") as HTMLInputElement).value, "5432");
+
+  fireEvent.change(view.getByLabelText("数据库类型"), { target: { value: "mysql" } });
+  assert.equal((view.getByLabelText("端口") as HTMLInputElement).value, "3306");
+  fireEvent.change(view.getByLabelText("数据库类型"), { target: { value: "mssql" } });
+  assert.equal((view.getByLabelText("端口") as HTMLInputElement).value, "1433");
+  fireEvent.change(view.getByLabelText("数据库类型"), { target: { value: "oracle" } });
+  assert.equal((view.getByLabelText("端口") as HTMLInputElement).value, "1521");
+
+  fireEvent.change(view.getByLabelText("主机"), { target: { value: "db.internal" } });
+  fireEvent.change(view.getByLabelText("用户名"), { target: { value: "reader" } });
+  fireEvent.change(view.getByLabelText("密码"), { target: { value: "secret" } });
+  fireEvent.change(view.getByLabelText("数据库名"), { target: { value: "plant" } });
+  fireEvent.click(view.getByRole("button", { name: "拉取到集成库" }));
+
+  await waitFor(() => {
+    const call = calls.find((entry) => entry.method === "POST" && entry.url.includes("/api/documents/ingest-source"));
+    assert.ok(call);
+    const payload = JSON.parse(call.body ?? "{}") as { kind: string; params: Record<string, string> };
+    assert.equal(payload.kind, "sql");
+    assert.equal(payload.params.db_type, "oracle");
+    assert.equal(payload.params.host, "db.internal");
+    assert.equal(payload.params.port, "1521");
+    assert.equal(payload.params.username, "reader");
+    assert.equal(payload.params.password, "secret");
+    assert.equal(payload.params.database, "plant");
+  });
+});
+
 test("detail page menu edits and deletes the open library", async () => {
   window.confirm = () => true;
   const fetchMock = async (input: RequestInfo | URL, init?: RequestInit) => {

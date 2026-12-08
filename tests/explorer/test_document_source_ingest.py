@@ -63,6 +63,39 @@ def test_ingest_source_writes_parsed_items(tmp_path, monkeypatch):
         assert missing.status_code == 404
 
 
+def test_sql_connection_fills_default_port():
+    from semantica.explorer.source_ingest import SourceIngestError, sql_connection
+
+    mysql = sql_connection({
+        "db_type": "mysql",
+        "host": "db.internal",
+        "username": "reader",
+        "password": "p@ss",
+        "database": "plant",
+    })
+    assert mysql == "mysql+pymysql://reader:p%40ss@db.internal:3306/plant"
+    postgres = sql_connection({
+        "db_type": "postgresql",
+        "host": "localhost",
+        "port": "5433",
+        "username": "app",
+        "password": "secret",
+        "database": "docs",
+    })
+    assert postgres == "postgresql://app:secret@localhost:5433/docs"
+    assert sql_connection({"connection": "sqlite:///local.db", "db_type": "mysql"}) == "sqlite:///local.db"
+    server = sql_connection({
+        "db_type": "mssql",
+        "host": "sql.internal",
+        "username": "reader",
+        "password": "secret",
+        "database": "plant",
+    })
+    assert server.startswith("mssql+pyodbc://reader:secret@sql.internal:1433/plant?driver=")
+    with pytest.raises(SourceIngestError):
+        sql_connection({"db_type": "sqlite", "host": "localhost", "database": "x"})
+
+
 def test_sql_rejects_write_queries():
     from semantica.explorer.source_ingest import SourceIngestError, _READ_ONLY_SQL
 

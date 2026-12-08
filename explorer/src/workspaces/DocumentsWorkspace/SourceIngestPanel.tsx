@@ -12,6 +12,8 @@ type SourceField = {
   placeholder?: string;
   options?: { value: string; label: MessageKey }[];
   initial?: string;
+  portField?: string;
+  portDefaults?: Record<string, string>;
 };
 
 type SourceForm = {
@@ -61,7 +63,32 @@ const sourceForms: Record<SourceKind, SourceForm> = {
     label: "docs.source.sql",
     icon: Database,
     fields: [
-      { name: "connection", label: "docs.field.connection", type: "password", placeholder: "postgresql://user:pass@host:5432/db" },
+      {
+        name: "db_type",
+        label: "docs.field.dbType",
+        type: "select",
+        initial: "postgresql",
+        portField: "port",
+        portDefaults: {
+          postgresql: "5432",
+          mysql: "3306",
+          mariadb: "3306",
+          mssql: "1433",
+          oracle: "1521",
+        },
+        options: [
+          { value: "postgresql", label: "docs.field.dbPostgresql" },
+          { value: "mysql", label: "docs.field.dbMysql" },
+          { value: "mariadb", label: "docs.field.dbMariadb" },
+          { value: "mssql", label: "docs.field.dbMssql" },
+          { value: "oracle", label: "docs.field.dbOracle" },
+        ],
+      },
+      { name: "host", label: "docs.field.host", placeholder: "localhost" },
+      { name: "port", label: "docs.field.port", type: "number", initial: "5432" },
+      { name: "username", label: "docs.field.username" },
+      { name: "password", label: "docs.field.password", type: "password" },
+      { name: "database", label: "docs.field.database" },
       { name: "table", label: "docs.field.table" },
       { name: "query", label: "docs.field.query", type: "textarea", placeholder: "SELECT …" },
       { name: "limit", label: "docs.field.limit", type: "number", initial: "200" },
@@ -107,6 +134,18 @@ const fieldStyle: CSSProperties = {
   background: "rgba(0,0,0,0.18)",
   color: "var(--ws-text)",
   fontSize: 12,
+};
+
+const selectStyle: CSSProperties = {
+  ...fieldStyle,
+  background: "#141414",
+  color: "#E8EAED",
+  colorScheme: "dark",
+};
+
+const optionStyle: CSSProperties = {
+  background: "#141414",
+  color: "#E8EAED",
 };
 
 function initialValues(kind: SourceKind): Record<string, string> {
@@ -222,8 +261,19 @@ export function SourceIngestPanel({
               number: () => <input {...common} type="number" min={1} onChange={(event) => setValues((current) => ({ ...current, [field.name]: event.target.value }))} />,
               textarea: () => <textarea {...common} rows={3} style={{ ...fieldStyle, resize: "vertical", fontFamily: "ui-monospace, Consolas, monospace" }} onChange={(event) => setValues((current) => ({ ...current, [field.name]: event.target.value }))} />,
               select: () => (
-                <select {...common} onChange={(event) => setValues((current) => ({ ...current, [field.name]: event.target.value }))}>
-                  {field.options?.map((option) => <option key={option.value} value={option.value}>{t(option.label)}</option>)}
+                <select
+                  {...common}
+                  style={selectStyle}
+                  onChange={(event) => {
+                    const next = event.target.value;
+                    setValues((current) => {
+                      const updated = { ...current, [field.name]: next };
+                      if (field.portField && field.portDefaults) updated[field.portField] = field.portDefaults[next] ?? "";
+                      return updated;
+                    });
+                  }}
+                >
+                  {field.options?.map((option) => <option key={option.value} value={option.value} style={optionStyle}>{t(option.label)}</option>)}
                 </select>
               ),
             };
