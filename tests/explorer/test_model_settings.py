@@ -26,15 +26,37 @@ def test_saved_values_override_env_and_keep_api_key(tmp_path, monkeypatch):
     store.update("llm", "http://localhost:8000/v1/", "qwen", "secret")
     store.update("llm", "http://localhost:8000/v1", "qwen2", None)
     llm = store.resolved("llm")
-    assert llm == {"base_url": "http://localhost:8000/v1", "model": "qwen2", "api_key": "secret"}
+    assert llm == {
+        "base_url": "http://localhost:8000/v1",
+        "model": "qwen2",
+        "api_key": "secret",
+        "context_length": 32768,
+    }
 
     view = store.public_view()["llm"]
     assert view["has_api_key"] is True
     assert "api_key" not in view
+    assert view["context_length"] == 32768
     assert view["source"] == "saved"
 
     store.clear("llm")
     assert store.is_configured("llm") is False
+
+
+def test_llm_context_length_is_saved_and_overrides_env(tmp_path, monkeypatch):
+    monkeypatch.setenv("SEMANTICA_LLM_CONTEXT_LENGTH", "16384")
+    store = ModelSettingsStore(tmp_path / "models.json")
+
+    assert store.resolved("llm")["context_length"] == 16384
+    assert store.public_view()["llm"]["context_length"] == 16384
+
+    store.update("llm", "http://localhost:8000/v1", "qwen", "secret", 8192)
+    assert store.resolved("llm")["context_length"] == 8192
+    store.update("llm", "http://localhost:8000/v1", "qwen2", None)
+    assert store.resolved("llm")["context_length"] == 8192
+
+    with pytest.raises(ValueError):
+        store.update("llm", "http://localhost:8000/v1", "qwen", None, 128)
 
 
 def test_update_rejects_non_http_base_url(tmp_path):
@@ -107,7 +129,15 @@ def test_settings_routes_mask_key_and_enable_llm_extraction(tmp_path, monkeypatc
             "has_api_key": True,
             "configured": True,
             "source": "saved",
+            "context_length": 32768,
         }
+        custom = client.put(
+            "/api/settings/models/llm",
+            json={"base_url": "http://localhost:8000/v1", "model": "qwen", "context_length": 8192},
+        )
+        assert custom.status_code == 200
+        assert custom.json()["llm"]["context_length"] == 8192
+        assert custom.json()["llm"]["has_api_key"] is True
         assert "secret" not in client.get("/api/settings/models").text
 
         options = client.get("/api/documents/build-options").json()

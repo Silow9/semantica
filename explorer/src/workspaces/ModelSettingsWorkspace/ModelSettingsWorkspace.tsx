@@ -11,11 +11,14 @@ type EndpointView = {
   has_api_key: boolean;
   configured: boolean;
   source: "saved" | "env" | "none";
+  context_length?: number;
 };
 
 type SettingsView = Record<ModelKind, EndpointView>;
 
-type Draft = { base_url: string; model: string; api_key: string };
+type Draft = { base_url: string; model: string; api_key: string; context_length: string };
+
+const defaultContextLength = "32768";
 
 type ProbeResult = { ok: boolean; detail: string; latency_ms?: number };
 
@@ -33,7 +36,7 @@ const sourceLabels: Record<EndpointView["source"], MessageKey> = {
   none: "models.sourceNone",
 };
 
-const emptyDraft: Draft = { base_url: "", model: "", api_key: "" };
+const emptyDraft: Draft = { base_url: "", model: "", api_key: "", context_length: defaultContextLength };
 
 async function readError(response: Response): Promise<string> {
   try {
@@ -60,18 +63,29 @@ function ModelCard({
   onSaved: (next: SettingsView) => void;
 }) {
   const { t } = useI18n();
-  const [draft, setDraft] = useState<Draft>({ ...emptyDraft, base_url: view.base_url, model: view.model });
+  const [draft, setDraft] = useState<Draft>({
+    ...emptyDraft,
+    base_url: view.base_url,
+    model: view.model,
+    context_length: String(view.context_length ?? defaultContextLength),
+  });
   const [busy, setBusy] = useState<ActionId | null>(null);
   const [result, setResult] = useState<ProbeResult | null>(null);
 
   useEffect(() => {
-    setDraft({ base_url: view.base_url, model: view.model, api_key: "" });
-  }, [view.base_url, view.model]);
+    setDraft({
+      base_url: view.base_url,
+      model: view.model,
+      api_key: "",
+      context_length: String(view.context_length ?? defaultContextLength),
+    });
+  }, [view.base_url, view.model, view.context_length]);
 
   const payload = () => ({
     base_url: draft.base_url,
     model: draft.model,
     api_key: draft.api_key ? draft.api_key : null,
+    ...(kind === "llm" ? { context_length: Number(draft.context_length) } : {}),
   });
 
   const requests: Record<ActionId, () => Promise<void>> = {
@@ -120,9 +134,18 @@ function ModelCard({
     { id: "save", labelKey: "models.save", icon: Save, className: "ws-btn ws-btn--primary" },
   ];
 
-  const fields: { key: keyof Draft; labelKey: MessageKey; placeholder: string; type: string }[] = [
+  const fields: { key: keyof Draft; labelKey: MessageKey; hintKey?: MessageKey; placeholder: string; type: string }[] = [
     { key: "base_url", labelKey: "models.baseUrl", placeholder: "http://host.docker.internal:8000/v1", type: "text" },
     { key: "model", labelKey: "models.model", placeholder: modelPlaceholder, type: "text" },
+    ...(kind === "llm"
+      ? [{
+        key: "context_length" as const,
+        labelKey: "models.contextLength" as const,
+        hintKey: "models.contextLengthHint" as const,
+        placeholder: defaultContextLength,
+        type: "number",
+      }]
+      : []),
     {
       key: "api_key",
       labelKey: "models.apiKey",
@@ -148,10 +171,14 @@ function ModelCard({
             className="ws-input"
             type={field.type}
             autoComplete="off"
+            min={field.type === "number" ? 1024 : undefined}
+            max={field.type === "number" ? 1048576 : undefined}
+            step={field.type === "number" ? 1 : undefined}
             value={draft[field.key]}
             placeholder={field.placeholder}
             onChange={(event) => setDraft((current) => ({ ...current, [field.key]: event.target.value }))}
           />
+          {field.hintKey ? <span className="ws-body" style={{ fontSize: 11 }}>{t(field.hintKey)}</span> : null}
         </label>
       ))}
       <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>

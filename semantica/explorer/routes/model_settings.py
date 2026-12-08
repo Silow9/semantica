@@ -15,6 +15,7 @@ class ModelEndpoint(BaseModel):
     base_url: str = ""
     model: str = ""
     api_key: Optional[str] = None
+    context_length: Optional[int] = None
 
 
 def get_model_settings(request: Request) -> ModelSettingsStore:
@@ -42,7 +43,7 @@ async def save_model_settings(
 ):
     _check_kind(kind)
     try:
-        store.update(kind, body.base_url, body.model, body.api_key)
+        store.update(kind, body.base_url, body.model, body.api_key, body.context_length)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return store.public_view()

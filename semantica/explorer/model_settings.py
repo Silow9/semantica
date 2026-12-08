@@ -14,6 +14,9 @@ import httpx
 
 MODEL_KINDS = ("llm", "embedding", "rerank")
 _FIELDS = ("base_url", "model", "api_key")
+DEFAULT_CONTEXT_LENGTH = 32768
+MIN_CONTEXT_LENGTH = 1024
+MAX_CONTEXT_LENGTH = 1_048_576
 REQUEST_TIMEOUT = 30.0
 
 
@@ -27,6 +30,31 @@ def _env_defaults(kind: str) -> dict[str, str]:
     prefix = f"SEMANTICA_{kind.upper()}_"
     values = {field: os.environ.get(prefix + field.upper(), "").strip() for field in _FIELDS}
     return {field: value for field, value in values.items() if value}
+
+
+def _env_context_length(kind: str) -> str:
+    return os.environ.get(f"SEMANTICA_{kind.upper()}_CONTEXT_LENGTH", "").strip()
+
+
+def coerce_context_length(value: Any, *, strict: bool = False) -> int:
+    """Return a token window, or the default when a stored/env value is unusable."""
+    if isinstance(value, bool) or value is None or value == "":
+        if strict:
+            raise ValueError("Context length must be an integer number of tokens.")
+        return DEFAULT_CONTEXT_LENGTH
+    try:
+        number = int(value)
+    except (TypeError, ValueError) as exc:
+        if strict:
+            raise ValueError("Context length must be an integer number of tokens.") from exc
+        return DEFAULT_CONTEXT_LENGTH
+    if number < MIN_CONTEXT_LENGTH or number > MAX_CONTEXT_LENGTH:
+        if strict:
+            raise ValueError(
+                f"Context length must be between {MIN_CONTEXT_LENGTH} and {MAX_CONTEXT_LENGTH} tokens."
+            )
+        return DEFAULT_CONTEXT_LENGTH
+    return number
 
 
 def validate_base_url(base_url: str) -> str:
@@ -43,10 +71,16 @@ class ModelSettingsStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
 
-    def resolved(self, kind: str) -> dict[str, str]:
+    def resolved(self, kind: str) -> dict[str, Any]:
         saved = self._read().get(kind) or {}
-        merged = {**_env_defaults(kind), **{key: value for key, value in saved.items() if value}}
-        return {field: merged.get(field, "") for field in _FIELDS}
+        merged = {**_env_defaults(kind), **{key: value for key, value in saved.items() if value not in ("", None)}}
+        settings: dict[str, Any] = {field: str(merged.get(field) or "") for field in _FIELDS}
+        if kind == "llm":
+            raw = merged.get("context_length", "")
+            if raw in ("", None):
+                raw = _env_context_length(kind)
+            settings["context_length"] = coerce_context_length(raw)
+        return settings
 
     def is_configured(self, kind: str) -> bool:
         settings = self.resolved(kind)
@@ -64,18 +98,36 @@ class ModelSettingsStore:
                 "configured": bool(settings["base_url"] and settings["model"]),
                 "source": "saved" if saved.get(kind) else ("env" if _env_defaults(kind) else "none"),
             }
+            if kind == "llm":
+                view[kind]["context_length"] = settings["context_length"]
         return view
 
-    def update(self, kind: str, base_url: str, model: str, api_key: str | None) -> None:
+    def update(
+        self,
+        kind: str,
+        base_url: str,
+        model: str,
+        api_key: str | None,
+        context_length: int | None = None,
+    ) -> None:
         cleaned_url = validate_base_url(base_url) if base_url.strip() else ""
         with self._lock:
             data = self._read()
             current = data.get(kind) or {}
-            data[kind] = {
+            entry: dict[str, Any] = {
                 "base_url": cleaned_url,
                 "model": model.strip(),
                 "api_key": current.get("api_key", "") if api_key is None else api_key.strip(),
             }
+            if kind == "llm":
+                if context_length is None:
+                    raw = current.get("context_length", "")
+                    if raw in ("", None):
+                        raw = _env_context_length(kind)
+                    entry["context_length"] = coerce_context_length(raw)
+                else:
+                    entry["context_length"] = coerce_context_length(context_length, strict=True)
+            data[kind] = entry
             self._write(data)
 
     def clear(self, kind: str) -> None:

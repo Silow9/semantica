@@ -14,7 +14,12 @@ from pydantic import ValidationError
 
 from ..dependencies import get_session
 from ..model_settings import ModelSettingsStore
-from ..natural_reasoning import format_earlier_rounds, generate_facts_and_rules, summarize_session_title
+from ..natural_reasoning import (
+    format_earlier_rounds,
+    generate_facts_and_rules,
+    node_data_char_budget,
+    summarize_session_title,
+)
 from ..ontology_reasoning import OntologyContext, build_ontology_context, canonical_fact, split_inference
 from ..reasoning_node_data import format_node_data_for_prompt, query_reasoning_node_data
 from ..schemas import (
@@ -564,6 +569,7 @@ async def _prepare_natural_reasoning(
     body: NaturalReasoningRequest,
     request: Request,
     session: GraphSession,
+    context_length: int | None = None,
 ):
     query_text = _reasoning_query_text(body)
     graph_facts, node_notes = (
@@ -572,7 +578,11 @@ async def _prepare_natural_reasoning(
     node_data_items = (
         await query_reasoning_node_data(request, session, query_text) if body.use_graph_facts else []
     )
-    node_data_prompt = format_node_data_for_prompt(node_data_items) if node_data_items else ""
+    node_data_prompt = (
+        format_node_data_for_prompt(node_data_items, max_chars=node_data_char_budget(context_length))
+        if node_data_items
+        else ""
+    )
 
     ontology = OntologyContext()
     if body.use_ontology:
@@ -658,7 +668,9 @@ async def run_natural_reasoning(
 ):
     if not models.is_configured("llm"):
         raise HTTPException(status_code=503, detail="LLM endpoint is not configured.")
-    prepared = await _prepare_natural_reasoning(body, request, session)
+    prepared = await _prepare_natural_reasoning(
+        body, request, session, models.resolved("llm").get("context_length")
+    )
     return await _complete_natural_reasoning(body, session, models, prepared)
 
 
@@ -674,7 +686,9 @@ async def stream_natural_reasoning(
 
     async def events():
         try:
-            prepared = await _prepare_natural_reasoning(body, request, session)
+            prepared = await _prepare_natural_reasoning(
+                body, request, session, models.resolved("llm").get("context_length")
+            )
             node_data_items = prepared[2]
             yield json.dumps({"type": "node_data", "node_data": node_data_items}, ensure_ascii=False) + "\n"
             result = await _complete_natural_reasoning(body, session, models, prepared)

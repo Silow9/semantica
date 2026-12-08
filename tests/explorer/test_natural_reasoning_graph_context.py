@@ -32,6 +32,20 @@ def test_unmentioned_edges_keep_their_original_order():
     assert facts == ["unrelated(alpha, idle)", "uses(alpha, press)"]
 
 
+def test_prompt_budget_follows_configured_context_length():
+    from semantica.explorer.natural_reasoning import prompt_char_budget
+
+    facts = [f"uses(machine_{index:03d}, press_station_{index:03d})" for index in range(200)]
+    assert prompt_char_budget(32768) == 24000
+    assert prompt_char_budget(None) == 24000
+
+    short = build_prompt("能不能开工？", facts, max_chars=prompt_char_budget(4096))
+    long = build_prompt("能不能开工？", facts, max_chars=prompt_char_budget(32768))
+
+    assert len(long) > len(short)
+    assert "omitted for context limit" in short
+
+
 def test_prompt_keeps_node_details_beside_the_facts():
     prompt = build_prompt("能不能开工？", ["uses(alpha, press)"], ["- id=press name=注塑机 running=36"])
 

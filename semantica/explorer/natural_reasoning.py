@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any
 
-from .model_settings import chat
+from .model_settings import DEFAULT_CONTEXT_LENGTH, chat
 
 SYSTEM_PROMPT = """You convert a user's natural-language description into input for a forward-chaining rule engine.
 
@@ -58,6 +58,32 @@ class NaturalReasoningError(RuntimeError):
 
 
 _MAX_PROMPT_CHARS = 24000
+_EARLIER_CHARS = 4000
+_NODE_DATA_CHARS = 4000
+_ONTOLOGY_CHARS = 6000
+
+
+def prompt_char_budget(context_length: object = None) -> int:
+    """User-message character budget for a model context window, in tokens.
+
+    32768 tokens keeps the historical 24000-character prompt. Other windows scale from that.
+    """
+    try:
+        length = int(context_length)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        length = DEFAULT_CONTEXT_LENGTH
+    if isinstance(context_length, bool) or length <= 0:
+        length = DEFAULT_CONTEXT_LENGTH
+    return max(2000, int(_MAX_PROMPT_CHARS * length / DEFAULT_CONTEXT_LENGTH))
+
+
+def node_data_char_budget(context_length: object = None) -> int:
+    total = prompt_char_budget(context_length)
+    return max(800, int(_NODE_DATA_CHARS * total / _MAX_PROMPT_CHARS))
+
+
+def _scaled_cap(base: int, max_chars: int) -> int:
+    return max(1, int(base * max_chars / _MAX_PROMPT_CHARS))
 
 
 def _clip_lines(header: str, lines: list[str], budget: int) -> str:
@@ -91,12 +117,12 @@ def build_prompt(
     fixed_len = len(question_block)
 
     if earlier_rounds:
-        clipped_earlier = earlier_rounds[:4000]
+        clipped_earlier = earlier_rounds[:_scaled_cap(_EARLIER_CHARS, max_chars)]
         parts.append(clipped_earlier)
         fixed_len += 2 + len(clipped_earlier)
 
-    data_block = node_data_notes[:4000] if node_data_notes else ""
-    ontology_block = ontology_notes[:6000] if ontology_notes else ""
+    data_block = node_data_notes[:_scaled_cap(_NODE_DATA_CHARS, max_chars)] if node_data_notes else ""
+    ontology_block = ontology_notes[:_scaled_cap(_ONTOLOGY_CHARS, max_chars)] if ontology_notes else ""
     if data_block:
         fixed_len += 2 + len(data_block)
     if ontology_block:
@@ -237,7 +263,15 @@ def generate_facts_and_rules(
     earlier_rounds: str | None = None,
     node_data_notes: str | None = None,
 ) -> tuple[list[str], list[str], str, str, list[dict[str, str]]]:
-    prompt = build_prompt(text, graph_facts or [], node_notes, ontology_notes, earlier_rounds, node_data_notes)
+    prompt = build_prompt(
+        text,
+        graph_facts or [],
+        node_notes,
+        ontology_notes,
+        earlier_rounds,
+        node_data_notes,
+        max_chars=prompt_char_budget(settings.get("context_length")),
+    )
     last_error: Exception | None = None
     for extra in _JSON_EXTRAS:
         try:
