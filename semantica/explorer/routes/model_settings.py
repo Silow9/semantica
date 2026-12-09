@@ -16,6 +16,7 @@ class ModelEndpoint(BaseModel):
     model: str = ""
     api_key: Optional[str] = None
     context_length: Optional[int] = None
+    thinking_mode: Optional[str] = None
 
 
 def get_model_settings(request: Request) -> ModelSettingsStore:
@@ -43,7 +44,14 @@ async def save_model_settings(
 ):
     _check_kind(kind)
     try:
-        store.update(kind, body.base_url, body.model, body.api_key, body.context_length)
+        store.update(
+            kind,
+            body.base_url,
+            body.model,
+            body.api_key,
+            body.context_length,
+            body.thinking_mode,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return store.public_view()
@@ -68,5 +76,6 @@ async def test_model_settings(
         "base_url": body.base_url or saved["base_url"],
         "model": body.model or saved["model"],
         "api_key": saved["api_key"] if body.api_key is None else body.api_key,
+        "thinking_mode": body.thinking_mode or saved.get("thinking_mode"),
     }
     return await asyncio.to_thread(probe, kind, candidate)

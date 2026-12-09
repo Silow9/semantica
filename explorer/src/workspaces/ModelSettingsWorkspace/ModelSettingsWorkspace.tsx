@@ -5,6 +5,8 @@ import type { MessageKey } from "../../i18n/messages";
 
 type ModelKind = "llm" | "embedding" | "rerank";
 
+type ThinkingMode = "off" | "on" | "both";
+
 type EndpointView = {
   base_url: string;
   model: string;
@@ -12,13 +14,25 @@ type EndpointView = {
   configured: boolean;
   source: "saved" | "env" | "none";
   context_length?: number;
+  thinking_mode?: ThinkingMode;
 };
 
 type SettingsView = Record<ModelKind, EndpointView>;
 
-type Draft = { base_url: string; model: string; api_key: string; context_length: string };
+type Draft = { base_url: string; model: string; api_key: string; context_length: string; thinking_mode: ThinkingMode };
 
 const defaultContextLength = "262144";
+const defaultThinkingMode: ThinkingMode = "off";
+const thinkingModes: ThinkingMode[] = ["off", "on", "both"];
+const thinkingLabels: Record<ThinkingMode, MessageKey> = {
+  off: "models.thinkingOff",
+  on: "models.thinkingOn",
+  both: "models.thinkingBoth",
+};
+
+function thinkingModeOf(value: string | undefined): ThinkingMode {
+  return thinkingModes.find((mode) => mode === value) ?? defaultThinkingMode;
+}
 
 type ProbeResult = { ok: boolean; detail: string; latency_ms?: number };
 
@@ -36,7 +50,13 @@ const sourceLabels: Record<EndpointView["source"], MessageKey> = {
   none: "models.sourceNone",
 };
 
-const emptyDraft: Draft = { base_url: "", model: "", api_key: "", context_length: defaultContextLength };
+const emptyDraft: Draft = {
+  base_url: "",
+  model: "",
+  api_key: "",
+  context_length: defaultContextLength,
+  thinking_mode: defaultThinkingMode,
+};
 
 async function readError(response: Response): Promise<string> {
   try {
@@ -68,6 +88,7 @@ function ModelCard({
     base_url: view.base_url,
     model: view.model,
     context_length: String(view.context_length ?? defaultContextLength),
+    thinking_mode: thinkingModeOf(view.thinking_mode),
   });
   const [busy, setBusy] = useState<ActionId | null>(null);
   const [result, setResult] = useState<ProbeResult | null>(null);
@@ -78,14 +99,17 @@ function ModelCard({
       model: view.model,
       api_key: "",
       context_length: String(view.context_length ?? defaultContextLength),
+      thinking_mode: thinkingModeOf(view.thinking_mode),
     });
-  }, [view.base_url, view.model, view.context_length]);
+  }, [view.base_url, view.model, view.context_length, view.thinking_mode]);
 
   const payload = () => ({
     base_url: draft.base_url,
     model: draft.model,
     api_key: draft.api_key ? draft.api_key : null,
-    ...(kind === "llm" ? { context_length: Number(draft.context_length) } : {}),
+    ...(kind === "llm"
+      ? { context_length: Number(draft.context_length), thinking_mode: draft.thinking_mode }
+      : {}),
   });
 
   const requests: Record<ActionId, () => Promise<void>> = {
@@ -134,7 +158,7 @@ function ModelCard({
     { id: "save", labelKey: "models.save", icon: Save, className: "ws-btn ws-btn--primary" },
   ];
 
-  const fields: { key: keyof Draft; labelKey: MessageKey; hintKey?: MessageKey; placeholder: string; type: string }[] = [
+  const fields: { key: "base_url" | "model" | "api_key" | "context_length"; labelKey: MessageKey; hintKey?: MessageKey; placeholder: string; type: string }[] = [
     { key: "base_url", labelKey: "models.baseUrl", placeholder: "http://host.docker.internal:8000/v1", type: "text" },
     { key: "model", labelKey: "models.model", placeholder: modelPlaceholder, type: "text" },
     ...(kind === "llm"
@@ -164,7 +188,25 @@ function ModelCard({
           : <AlertCircle size={15} color="var(--ws-text-muted)" />}
       </div>
       <div className="ws-body" style={{ fontSize: 12 }}>{t(hintKey)}</div>
-      {fields.map((field) => (
+      {[
+        ...fields.filter((field) => field.key !== "api_key"),
+        ...(kind === "llm" ? [{ key: "thinking_mode" as const }] : []),
+        ...fields.filter((field) => field.key === "api_key"),
+      ].map((field) => field.key === "thinking_mode" ? (
+        <label key={field.key} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+          <span className="ws-body" style={{ fontSize: 11 }}>{t("models.thinkingMode")}</span>
+          <select
+            className="ws-input"
+            value={draft.thinking_mode}
+            onChange={(event) => setDraft((current) => ({ ...current, thinking_mode: thinkingModeOf(event.target.value) }))}
+          >
+            {thinkingModes.map((mode) => (
+              <option key={mode} value={mode}>{t(thinkingLabels[mode])}</option>
+            ))}
+          </select>
+          <span className="ws-body" style={{ fontSize: 11 }}>{t("models.thinkingModeHint")}</span>
+        </label>
+      ) : (
         <label key={field.key} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
           <span className="ws-body" style={{ fontSize: 11 }}>{t(field.labelKey)}</span>
           <input

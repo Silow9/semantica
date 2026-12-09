@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any
 
-from .model_settings import DEFAULT_CONTEXT_LENGTH, chat
+from .model_settings import DEFAULT_CONTEXT_LENGTH, chat, llm_call_extras
 
 SYSTEM_PROMPT = """You convert a user's natural-language description into input for a forward-chaining rule engine.
 
@@ -45,12 +45,6 @@ Content rules:
 
 _MAX_TOKENS = 2000
 _TIMEOUT = 90.0
-# Kimi-style thinking models otherwise fill max_tokens with reasoning and return an empty content field.
-_JSON_EXTRAS = (
-    {"temperature": 0, "chat_template_kwargs": {"enable_thinking": False}, "response_format": {"type": "json_object"}},
-    {"temperature": 0, "chat_template_kwargs": {"enable_thinking": False}},
-    {},
-)
 
 
 class NaturalReasoningError(RuntimeError):
@@ -238,14 +232,35 @@ def clean_session_title(reply: str) -> str:
     return " ".join(title.split())[:24]
 
 
+def _chat_attempt(
+    settings: dict[str, Any],
+    prompt: str,
+    *,
+    max_tokens: int,
+    system: str,
+    timeout: float,
+    json_object: bool,
+) -> str:
+    last_error: Exception | None = None
+    for extra in llm_call_extras(settings.get("thinking_mode"), json_object=json_object):
+        try:
+            return chat(settings, prompt, max_tokens=max_tokens, system=system, extra=extra, timeout=timeout)
+        except RuntimeError as exc:
+            last_error = exc
+            if "HTTP 400" in str(exc):
+                continue
+            raise
+    raise NaturalReasoningError(str(last_error) if last_error else "LLM request failed")
+
+
 def summarize_session_title(settings: dict[str, str], text: str) -> str:
-    reply = chat(
+    reply = _chat_attempt(
         settings,
         text.strip()[:2000],
         max_tokens=64,
         system=_TITLE_PROMPT,
-        extra={"temperature": 0, "chat_template_kwargs": {"enable_thinking": False}},
         timeout=30,
+        json_object=False,
     )
     title = clean_session_title(reply)
     if not title:
@@ -271,21 +286,19 @@ def generate_facts_and_rules(
         node_data_notes,
         max_chars=prompt_char_budget(settings.get("context_length")),
     )
-    last_error: Exception | None = None
-    for extra in _JSON_EXTRAS:
-        try:
-            reply = chat(settings, prompt, max_tokens=_MAX_TOKENS, system=SYSTEM_PROMPT, extra=extra or None, timeout=_TIMEOUT)
-        except RuntimeError as exc:
-            last_error = exc
-            if "HTTP 400" in str(exc):
-                continue
-            raise
-        data = _extract_json(reply)
-        return (
-            _string_list(data.get("facts")),
-            _string_list(data.get("rules")),
-            _plain_text(data.get("answer")),
-            _plain_text(data.get("reason")),
-            _options(data.get("options")),
-        )
-    raise NaturalReasoningError(str(last_error) if last_error else "LLM request failed")
+    reply = _chat_attempt(
+        settings,
+        prompt,
+        max_tokens=_MAX_TOKENS,
+        system=SYSTEM_PROMPT,
+        timeout=_TIMEOUT,
+        json_object=True,
+    )
+    data = _extract_json(reply)
+    return (
+        _string_list(data.get("facts")),
+        _string_list(data.get("rules")),
+        _plain_text(data.get("answer")),
+        _plain_text(data.get("reason")),
+        _options(data.get("options")),
+    )

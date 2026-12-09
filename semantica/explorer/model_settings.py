@@ -17,6 +17,8 @@ _FIELDS = ("base_url", "model", "api_key")
 DEFAULT_CONTEXT_LENGTH = 262144
 MIN_CONTEXT_LENGTH = 1024
 MAX_CONTEXT_LENGTH = 1_048_576
+THINKING_MODES = ("off", "on", "both")
+DEFAULT_THINKING_MODE = "off"
 REQUEST_TIMEOUT = 30.0
 
 
@@ -34,6 +36,49 @@ def _env_defaults(kind: str) -> dict[str, str]:
 
 def _env_context_length(kind: str) -> str:
     return os.environ.get(f"SEMANTICA_{kind.upper()}_CONTEXT_LENGTH", "").strip()
+
+
+def _env_thinking_mode(kind: str) -> str:
+    return os.environ.get(f"SEMANTICA_{kind.upper()}_THINKING_MODE", "").strip()
+
+
+def coerce_thinking_mode(value: Any, *, strict: bool = False) -> str:
+    """Return off, on, or both. Empty and unknown stored values fall back to non-thinking."""
+    if isinstance(value, bool) or value is None or str(value).strip() == "":
+        if strict:
+            raise ValueError("Thinking mode must be off, on, or both.")
+        return DEFAULT_THINKING_MODE
+    text = str(value).strip().lower()
+    if text in THINKING_MODES:
+        return text
+    if strict:
+        raise ValueError("Thinking mode must be off, on, or both.")
+    return DEFAULT_THINKING_MODE
+
+
+def llm_call_extras(mode: Any, *, json_object: bool = False) -> list[dict[str, Any]]:
+    """Request bodies that match the configured thinking support.
+
+    off tries non-thinking, then a plain request if the server rejects the switch.
+    on tries thinking, then a plain request.
+    both tries non-thinking first, then thinking, then a plain request.
+    """
+    chosen = coerce_thinking_mode(mode)
+    disabled = {"temperature": 0, "chat_template_kwargs": {"enable_thinking": False}}
+    enabled = {"temperature": 0, "chat_template_kwargs": {"enable_thinking": True}}
+    plain = {"temperature": 0}
+    steps = {
+        "off": [disabled, plain],
+        "on": [enabled, plain],
+        "both": [disabled, enabled, plain],
+    }[chosen]
+    if not json_object:
+        return steps
+    expanded: list[dict[str, Any]] = []
+    for step in steps:
+        expanded.append({**step, "response_format": {"type": "json_object"}})
+        expanded.append(step)
+    return expanded
 
 
 def coerce_context_length(value: Any, *, strict: bool = False) -> int:
@@ -80,6 +125,10 @@ class ModelSettingsStore:
             if raw in ("", None):
                 raw = _env_context_length(kind)
             settings["context_length"] = coerce_context_length(raw)
+            raw_mode = merged.get("thinking_mode", "")
+            if raw_mode in ("", None):
+                raw_mode = _env_thinking_mode(kind)
+            settings["thinking_mode"] = coerce_thinking_mode(raw_mode)
         return settings
 
     def is_configured(self, kind: str) -> bool:
@@ -100,6 +149,7 @@ class ModelSettingsStore:
             }
             if kind == "llm":
                 view[kind]["context_length"] = settings["context_length"]
+                view[kind]["thinking_mode"] = settings["thinking_mode"]
         return view
 
     def update(
@@ -109,6 +159,7 @@ class ModelSettingsStore:
         model: str,
         api_key: str | None,
         context_length: int | None = None,
+        thinking_mode: str | None = None,
     ) -> None:
         cleaned_url = validate_base_url(base_url) if base_url.strip() else ""
         with self._lock:
@@ -127,6 +178,13 @@ class ModelSettingsStore:
                     entry["context_length"] = coerce_context_length(raw)
                 else:
                     entry["context_length"] = coerce_context_length(context_length, strict=True)
+                if thinking_mode is None:
+                    raw_mode = current.get("thinking_mode", "")
+                    if raw_mode in ("", None):
+                        raw_mode = _env_thinking_mode(kind)
+                    entry["thinking_mode"] = coerce_thinking_mode(raw_mode)
+                else:
+                    entry["thinking_mode"] = coerce_thinking_mode(thinking_mode, strict=True)
             data[kind] = entry
             self._write(data)
 
@@ -210,8 +268,17 @@ def rerank(settings: dict[str, str], query: str, documents: list[str]) -> list[d
 
 
 def _probe_llm(settings: dict[str, str]) -> str:
-    reply = chat(settings, "Reply with the single word: pong", max_tokens=8)
-    return f"reply: {reply.strip()[:60]}"
+    last_error: Exception | None = None
+    for extra in llm_call_extras(settings.get("thinking_mode")):
+        try:
+            reply = chat(settings, "Reply with the single word: pong", max_tokens=8, extra=extra)
+        except RuntimeError as exc:
+            last_error = exc
+            if "HTTP 400" in str(exc):
+                continue
+            raise
+        return f"reply: {reply.strip()[:60]}"
+    raise last_error or RuntimeError("LLM request failed")
 
 
 def _probe_embedding(settings: dict[str, str]) -> str:

@@ -46,6 +46,29 @@ def test_prompt_budget_follows_configured_context_length():
     assert "omitted for context limit" in short
 
 
+def test_reasoning_request_follows_thinking_mode(monkeypatch):
+    from semantica.explorer.natural_reasoning import generate_facts_and_rules
+
+    calls = []
+
+    def fake_chat(settings, prompt, max_tokens=256, system=None, extra=None, timeout=None):
+        calls.append(extra)
+        enabled = (extra or {}).get("chat_template_kwargs", {}).get("enable_thinking")
+        if enabled is False:
+            raise RuntimeError("http://llm returned HTTP 400: thinking switch rejected")
+        return '{"facts": ["ready(press)"], "rules": [], "answer": "可以", "reason": "已思考", "options": []}'
+
+    monkeypatch.setattr("semantica.explorer.natural_reasoning.chat", fake_chat)
+    facts, _rules, answer, _reason, _options = generate_facts_and_rules(
+        {"thinking_mode": "on", "context_length": 32768},
+        "能不能开工？",
+    )
+
+    assert answer == "可以"
+    assert facts == ["ready(press)"]
+    assert calls[0]["chat_template_kwargs"]["enable_thinking"] is True
+
+
 def test_prompt_keeps_node_details_beside_the_facts():
     prompt = build_prompt("能不能开工？", ["uses(alpha, press)"], ["- id=press name=注塑机 running=36"])
 
