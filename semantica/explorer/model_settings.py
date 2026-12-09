@@ -14,7 +14,7 @@ import httpx
 
 MODEL_KINDS = ("llm", "embedding", "rerank")
 _FIELDS = ("base_url", "model", "api_key")
-DEFAULT_CONTEXT_LENGTH = 32768
+DEFAULT_CONTEXT_LENGTH = 262144
 MIN_CONTEXT_LENGTH = 1024
 MAX_CONTEXT_LENGTH = 1_048_576
 REQUEST_TIMEOUT = 30.0

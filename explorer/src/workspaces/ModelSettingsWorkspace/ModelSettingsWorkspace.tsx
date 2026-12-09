@@ -18,7 +18,7 @@ type SettingsView = Record<ModelKind, EndpointView>;
 
 type Draft = { base_url: string; model: string; api_key: string; context_length: string };
 
-const defaultContextLength = "32768";
+const defaultContextLength = "262144";
 
 type ProbeResult = { ok: boolean; detail: string; latency_ms?: number };
 

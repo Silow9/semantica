@@ -30,13 +30,13 @@ def test_saved_values_override_env_and_keep_api_key(tmp_path, monkeypatch):
         "base_url": "http://localhost:8000/v1",
         "model": "qwen2",
         "api_key": "secret",
-        "context_length": 32768,
+        "context_length": 262144,
     }
 
     view = store.public_view()["llm"]
     assert view["has_api_key"] is True
     assert "api_key" not in view
-    assert view["context_length"] == 32768
+    assert view["context_length"] == 262144
     assert view["source"] == "saved"
 
     store.clear("llm")
@@ -129,7 +129,7 @@ def test_settings_routes_mask_key_and_enable_llm_extraction(tmp_path, monkeypatc
             "has_api_key": True,
             "configured": True,
             "source": "saved",
-            "context_length": 32768,
+            "context_length": 262144,
         }
         custom = client.put(
             "/api/settings/models/llm",

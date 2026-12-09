@@ -61,20 +61,19 @@ _MAX_PROMPT_CHARS = 24000
 _EARLIER_CHARS = 4000
 _NODE_DATA_CHARS = 4000
 _ONTOLOGY_CHARS = 6000
+# 32768 tokens matched the original 24000-character prompt. Larger windows scale from that.
+_PROMPT_REFERENCE_TOKENS = 32768
 
 
 def prompt_char_budget(context_length: object = None) -> int:
-    """User-message character budget for a model context window, in tokens.
-
-    32768 tokens keeps the historical 24000-character prompt. Other windows scale from that.
-    """
+    """User-message character budget for a model context window, in tokens."""
     try:
         length = int(context_length)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         length = DEFAULT_CONTEXT_LENGTH
     if isinstance(context_length, bool) or length <= 0:
         length = DEFAULT_CONTEXT_LENGTH
-    return max(2000, int(_MAX_PROMPT_CHARS * length / DEFAULT_CONTEXT_LENGTH))
+    return max(2000, int(_MAX_PROMPT_CHARS * length / _PROMPT_REFERENCE_TOKENS))
 
 
 def node_data_char_budget(context_length: object = None) -> int:
