@@ -1,6 +1,6 @@
 # Semantica Knowledge Explorer
 
-GianStrategy is the browser workbench for the [Semantica](https://github.com/semantica-agi/semantica) platform. It turns the active knowledge graph into one interface for discovery, natural-language reasoning, document ingestion, decisions, and governance. The shell is available in English and Chinese. Built on React 19 + Sigma.js.
+GianStrategy rebuilds how you use [Semantica](https://github.com/semantica-agi/semantica). You start from document libraries and connected sources, build the graph, then ask in natural language. The question is turned into facts and rules, forward chaining runs them, and the loaded ontology, current graph facts, and live data on nodes constrain the verdict. The decision you pick continues the same session. Graph browsing, provenance, and ontology editing sit inside that loop. English and Chinese share the shell. Built on React 19 + Sigma.js.
 
 ---
 

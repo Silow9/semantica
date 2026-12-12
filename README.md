@@ -1468,7 +1468,7 @@ Bundles for Claude Code, Cursor, Codex, pi, Windsurf, Cline, Continue, VS Code, 
 
 ## Knowledge Explorer
 
-GianStrategy is the browser workbench on this stack. One interface covers graph discovery, natural-language reasoning, document ingestion, decisions, and governance. English and Chinese share the same shell. Built on React 19 + Sigma.js.
+GianStrategy rebuilds how this stack is used. You start from document libraries and connected sources, build the graph, then ask in natural language. The question becomes facts and rules, forward chaining runs them, and the loaded ontology, current graph facts, and live data on nodes constrain the verdict. The decision you pick continues the same session. English and Chinese share that shell. Built on React 19 + Sigma.js.
 
 | Workspace | What you can do |
 | --- | --- |
