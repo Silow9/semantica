@@ -1,6 +1,6 @@
 # Semantica Knowledge Explorer
 
-A browser-based graph workbench for the [Semantica](https://github.com/semantica-agi/semantica) platform. Pan and zoom live graphs, scrub the timeline, trace every decision's causal chain, resolve duplicates, and author your ontology visually. Built on React 19 + Sigma.js.
+GianStrategy is the browser workbench for the [Semantica](https://github.com/semantica-agi/semantica) platform. It turns the active knowledge graph into one interface for discovery, natural-language reasoning, document ingestion, decisions, and governance. The shell is available in English and Chinese. Built on React 19 + Sigma.js.
 
 ---
 
@@ -131,16 +131,18 @@ This writes the compiled assets to `../semantica/static/`. The Python server the
 
 ## Workspaces
 
+The left rail matches the running app. Timeline scrubbing lives inside the graph canvas, not as its own workspace.
+
 | Workspace | What you can do |
 | --- | --- |
-| **Knowledge Graph** | Live Sigma.js canvas · ForceAtlas2 layout · Ego Mode · semantic distance heatmap · path highlighting |
-| **Timeline** | Temporal event scrubber — watch the graph evolve across time |
-| **Decisions** | Browse causal chains behind every recorded decision with outcome badges and confidence scores |
-| **Registry** | Live audit log of every graph mutation (add-node, add-edge, delete, update) |
-| **Entity Resolution** | Review and merge duplicate entities with blocking + semantic dedup |
-| **KG Overview** | Aggregate stats, community breakdown, centrality heatmap |
-| **Ontology Hub** | SHACL Studio · visual drag-and-drop editor · cross-ontology alignments · SKOS browser |
-| **Lineage** | W3C PROV-O provenance visualization for any entity |
+| **Home** | Landing view with live node and edge counts, plus shortcuts into the graph and the reasoning playground |
+| **Full graph** | Sigma.js canvas with ForceAtlas2 layout, ego view, path highlighting, node data, and a temporal scrubber. Switch to AgentMemory documents when a memory store is attached, or browse the SKOS vocabulary |
+| **Reasoning** | Natural-language playground: the model drafts facts and rules, then forward chaining runs them. Optional graph facts, linked node data, and the loaded ontology can constrain the run. Multi-turn decision options and saved history stay in the browser. A SPARQL editor queries the same graph |
+| **Decisions** | Inspect decision chains, causal context, and precedent matches |
+| **Data** | Ingest documents (text, Markdown, HTML, CSV, JSON, DOCX, XLSX, text-layer PDF) and build a graph with LLM, ML, or pattern extraction. Also import and export, diff and merge, resolve duplicate entities, and read the mutation registry |
+| **Manage** | W3C PROV-O lineage, KG overview (stats, communities, centrality), and an ontology summary |
+| **Ontology Hub** | Registry, visual editor, versions, cross-ontology alignments, health checks, and SHACL. Jump from an entity back to its graph node |
+| **Models** | Save and probe OpenAI-compatible LLM, embedding, and rerank endpoints, including context length and thinking mode |
 
 ---
 
@@ -206,16 +208,20 @@ explorer/
 │   │   ├── graphStore.ts              # In-memory graph state
 │   │   └── registryStore.ts           # Pub/sub audit registry
 │   └── workspaces/
-│       ├── GraphWorkspace/            # Sigma.js canvas + inspector + behaviors
-│       ├── DecisionWorkspace/         # Causal flow diagram + decision list
+│       ├── GraphWorkspace/            # Sigma.js canvas, inspector, timeline, node data
+│       ├── MemoryWorkspace.tsx        # AgentMemory browser and editor
+│       ├── VocabularyWorkspace/       # SKOS vocabulary browser
+│       ├── ReasoningWorkspace.tsx     # Natural-language forward-chaining playground
+│       ├── SparqlWorkspace/           # In-browser SPARQL query editor
+│       ├── DecisionWorkspace/         # Decision chains and precedent review
+│       ├── DocumentsWorkspace/        # Document ingest and graph build
+│       ├── ImportExportWorkspace/     # Import CSV/JSON, export graph
 │       ├── DiffMergeWorkspace/        # Graph diff and merge view
 │       ├── EnrichWorkspace/           # Entity resolution + registry tabs
-│       ├── ImportExportWorkspace/     # Import CSV/JSON, export graph
 │       ├── LineageWorkspace/          # W3C PROV-O lineage diagram
 │       ├── ManageWorkspace/           # KG Overview + Ontology Summary
-│       ├── OntologyWorkspace/         # SHACL Studio, visual editor, SKOS browser
-│       ├── SparqlWorkspace/           # In-browser SPARQL query editor
-│       └── VocabularyWorkspace/       # SKOS vocabulary manager
+│       ├── OntologyWorkspace/         # Registry, editor, versions, alignments, health, SHACL
+│       └── ModelSettingsWorkspace/    # OpenAI-compatible LLM, embedding, and rerank endpoints
 ├── index.html
 ├── vite.config.ts                     # Dev proxy → 127.0.0.1:8000, build → ../semantica/static
 └── package.json

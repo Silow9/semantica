@@ -51,12 +51,12 @@ pip install semantica
 <a href="https://www.youtube.com/watch?v=QfnNZg4-dZA" target="_blank">
 <img
   src="docs/assets/img/semantica-knowledge-explorer-demo.gif"
-  alt="Semantica Knowledge Explorer: live graph, decisions, entity resolution, ontology hub"
+  alt="GianStrategy: live graph, natural-language reasoning, document ingest, decisions, ontology hub"
   width="900"
 />
 </a>
 
-*Knowledge Explorer · Context Graphs · Reasoning Engine · Decision Intelligence · Ontology Hub*
+*GianStrategy · Full graph · Natural-language reasoning · Document ingest · Decisions · Ontology Hub · Model endpoints*
 
 **[▶ Watch the full platform walkthrough](https://www.youtube.com/watch?v=QfnNZg4-dZA)**
 
@@ -1468,17 +1468,18 @@ Bundles for Claude Code, Cursor, Codex, pi, Windsurf, Cline, Continue, VS Code, 
 
 ## Knowledge Explorer
 
-A browser-based graph workbench. Pan and zoom live graphs, scrub the timeline, review every decision's causal chain, resolve duplicates, and author your ontology visually. Built on React 19 + Sigma.js.
+GianStrategy is the browser workbench on this stack. One interface covers graph discovery, natural-language reasoning, document ingestion, decisions, and governance. English and Chinese share the same shell. Built on React 19 + Sigma.js.
 
 | Workspace | What you can do |
 | --- | --- |
-| **Knowledge Graph** | Live Sigma.js canvas with ForceAtlas2 layout, Ego Mode, semantic distance heatmap |
-| **Timeline** | Scrub through temporal events and watch the graph evolve |
-| **Decisions** | Browse the causal chain behind every recorded decision |
-| **Registry** | Live audit log of every graph mutation |
-| **Entity Resolution** | Review and merge duplicates |
-| **Ontology Hub** | SHACL Studio, visual editor, cross-ontology alignments, SKOS browser |
-| **Lineage** | W3C PROV-O provenance visualization for any entity |
+| **Home** | Live node and edge counts, with shortcuts into the graph and the reasoning playground |
+| **Full graph** | Sigma.js canvas with ForceAtlas2 layout, ego view, path highlighting, node data, and a temporal scrubber. Also AgentMemory (when attached) and the SKOS vocabulary browser |
+| **Reasoning** | Natural-language playground: facts and rules are drafted, then forward chaining runs them, optionally against current graph facts, linked node data, and the loaded ontology. Includes multi-turn decision options, local run history, and a SPARQL editor |
+| **Decisions** | Decision chains, causal context, and precedent matches |
+| **Data** | Document ingest and graph build (LLM, ML, or pattern extraction), import and export, diff and merge, entity resolution, and the mutation registry |
+| **Manage** | W3C PROV-O lineage, KG overview, and an ontology summary |
+| **Ontology Hub** | Registry, visual editor, versions, alignments, health checks, and SHACL, with a jump back to the graph node |
+| **Models** | OpenAI-compatible LLM, embedding, and rerank endpoints |
 
 Quickest way to start (no Node.js required):
 
